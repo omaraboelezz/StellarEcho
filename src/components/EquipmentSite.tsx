@@ -22,12 +22,18 @@ import { getDeviceQualityProfile } from '../lib/deviceQuality';
 import { isModelCached } from '../lib/modelLoader';
 import { useModelAsset } from '../hooks/useModelAsset';
 import {
-  createHologramBodyMaterial,
+  applyEquipmentHologramShader,
   createHologramPedestalMaterial,
   createHologramScanPlaneMaterial,
   createVolumetricConeMaterial,
+  type EquipmentHologramUniforms,
   type HologramDisplayMode,
 } from '../lib/hologramShader';
+import {
+  DEFAULT_EQUIPMENT_LIGHTING,
+  getSharedEquipmentEnvMap,
+  prepareEquipmentPBRMaterial,
+} from '../lib/equipmentLighting';
 
 interface EquipmentSiteProps {
   landmark: Landmark;
@@ -100,7 +106,14 @@ const HolographicGLBModel = memo(function HolographicGLBModel({
   const prevHoloActive = useRef(false);
   const prevRescanKey = useRef(rescanKey);
 
-  const { rootGroup, bodyMaterials, scanPlaneMaterial, modelHeight, modelRadius } = useMemo(() => {
+  const {
+    rootGroup,
+    bodyMaterials,
+    bodyUniforms,
+    scanPlaneMaterial,
+    modelHeight,
+    modelRadius,
+  } = useMemo(() => {
     let meta = glbMetaCache.get(url);
     if (!meta) {
       scene.updateMatrixWorld(true);
@@ -126,7 +139,9 @@ const HolographicGLBModel = memo(function HolographicGLBModel({
     root.position.copy(meta.offset);
     root.updateMatrixWorld(true);
 
-    const bMats: THREE.ShaderMaterial[] = [];
+    const bMats: THREE.MeshStandardMaterial[] = [];
+    const bUniforms: EquipmentHologramUniforms[] = [];
+    const envMap = getSharedEquipmentEnvMap(gl);
     const maxAnisotropy = Math.min(
       gl.capabilities.getMaxAnisotropy(),
       getDeviceQualityProfile().maxAnisotropy
@@ -137,31 +152,35 @@ const HolographicGLBModel = memo(function HolographicGLBModel({
         const mesh = obj as THREE.Mesh;
         mesh.raycast = () => null;
 
-        const origMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-        let map: THREE.Texture | null = null;
-        let baseColor = new THREE.Color('#d8e6f5');
-
-        if (origMat && (origMat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-          const std = origMat as THREE.MeshStandardMaterial;
-          map = std.map ?? null;
-          if (map && map.anisotropy !== maxAnisotropy) {
-            map.anisotropy = maxAnisotropy;
-            map.needsUpdate = true;
-          }
-          if (std.color) baseColor = std.color.clone();
+        if (!mesh.geometry.attributes.normal) {
+          mesh.geometry = mesh.geometry.clone();
+          mesh.geometry.computeVertexNormals();
         }
 
         const meshToRoot = mesh.matrixWorld.clone();
-        const bodyMat = createHologramBodyMaterial(
-          map,
-          baseColor,
-          meta!.minY,
-          meta!.maxY,
-          meshToRoot
-        );
-        mesh.material = bodyMat;
+        const origMaterials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        const clonedMaterials: THREE.MeshStandardMaterial[] = origMaterials.map((origMat) => {
+          const pbrMat = prepareEquipmentPBRMaterial(
+            origMat,
+            envMap,
+            maxAnisotropy,
+            DEFAULT_EQUIPMENT_LIGHTING
+          );
+          const holoUniforms = applyEquipmentHologramShader(pbrMat, {
+            minY: meta!.minY,
+            maxY: meta!.maxY,
+            meshToRoot,
+            rimColor: DEFAULT_EQUIPMENT_LIGHTING.physicalRim.color,
+            rimStrength: DEFAULT_EQUIPMENT_LIGHTING.physicalRim.strength,
+            rimPower: DEFAULT_EQUIPMENT_LIGHTING.physicalRim.power,
+          });
+          bMats.push(pbrMat);
+          bUniforms.push(holoUniforms);
+          return pbrMat;
+        });
+
+        mesh.material = Array.isArray(mesh.material) ? clonedMaterials : clonedMaterials[0];
         mesh.renderOrder = 2;
-        bMats.push(bodyMat);
       }
     });
 
@@ -170,13 +189,14 @@ const HolographicGLBModel = memo(function HolographicGLBModel({
     return {
       rootGroup: root,
       bodyMaterials: bMats,
+      bodyUniforms: bUniforms,
       scanPlaneMaterial: sPlaneMat,
       modelHeight: meta.maxY - meta.minY,
       modelRadius: meta.horizRadius,
     };
   }, [scene, url, gl]);
 
-  // Dispose custom shader materials on unmount
+  // Dispose cloned PBR materials and scan plane shader on unmount (shared envMap & GLTF maps stay cached)
   useEffect(() => {
     return () => {
       bodyMaterials.forEach((m) => m.dispose());
@@ -205,8 +225,8 @@ const HolographicGLBModel = memo(function HolographicGLBModel({
     if (!isHoloActive && holoMixRef.current <= 0.002) {
       if (holoMixRef.current !== 0) {
         holoMixRef.current = 0;
-        for (let i = 0; i < bodyMaterials.length; i++) {
-          bodyMaterials[i].uniforms.uHoloMix.value = 0;
+        for (let i = 0; i < bodyUniforms.length; i++) {
+          bodyUniforms[i].uHoloMix.value = 0;
         }
         if (scanPlaneRef.current) scanPlaneRef.current.visible = false;
       }
@@ -221,12 +241,12 @@ const HolographicGLBModel = memo(function HolographicGLBModel({
       scanProgressRef.current = THREE.MathUtils.damp(scanProgressRef.current, 0.0, 5.0, dt);
     }
 
-    for (let i = 0; i < bodyMaterials.length; i++) {
-      const bm = bodyMaterials[i];
-      bm.uniforms.uTime.value = elapsed;
-      bm.uniforms.uHoloMix.value = holoMixRef.current;
-      bm.uniforms.uScanProgress.value = scanProgressRef.current;
-      bm.uniforms.uWireframeBoost.value = targetWireBoost;
+    for (let i = 0; i < bodyUniforms.length; i++) {
+      const u = bodyUniforms[i];
+      u.uTime.value = elapsed;
+      u.uHoloMix.value = holoMixRef.current;
+      u.uScanProgress.value = scanProgressRef.current;
+      u.uWireframeBoost.value = targetWireBoost;
     }
 
     if (scanPlaneRef.current) {

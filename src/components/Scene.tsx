@@ -15,6 +15,7 @@ import {
 import * as THREE from 'three';
 import CelestialBody from './CelestialBody';
 import CameraController from './CameraController';
+import EquipmentLightingRig from './EquipmentLightingRig';
 import Skybox from './space/Skybox';
 import { celestialBodies } from '../data/planets';
 import type { CinematicTimeline } from '../lib/CinematicTimeline';
@@ -106,7 +107,7 @@ const Scene = memo(function Scene({
   const handleCreated = useCallback(
     ({ gl }: { gl: THREE.WebGLRenderer }) => {
       gl.toneMapping = THREE.ACESFilmicToneMapping;
-      gl.toneMappingExposure = 1.05;
+      gl.toneMappingExposure = 1.08;
 
       const canvas = gl.domElement;
       const onContextLost = (e: Event) => {
@@ -207,6 +208,11 @@ const Scene = memo(function Scene({
               inspectedLandmarkId={inspectedLandmarkId}
               activeLandmarkId={activeLandmarkId}
               timeline={timeline}
+            />
+
+            <EquipmentLightingRig
+              inspectedLandmarkId={inspectedLandmarkId}
+              activeLandmarkId={activeLandmarkId}
             />
 
             <Skybox />

@@ -1,11 +1,12 @@
 // src/lib/hologramShader.ts
 //
-// High-performance, single-pass custom GLSL shaders for the Futuristic NASA Holographic
-// Equipment Visualization:
-//  1. HologramBodyMaterial       - Single-pass physical-to-hologram shader combining Fresnel
-//                                  rim lighting, preserved texture luminance, screen-space
-//                                  derivative geometric edge + 3D wireframe lattice (zero extra
-//                                  wireframe geometry or second draw call!), and vertical scanlines.
+// High-performance, single-pass custom GLSL shaders & PBR material extension for the
+// Futuristic NASA Holographic Equipment Visualization:
+//  1. applyEquipmentHologramShader - Extends native PBR MeshStandardMaterial via onBeforeCompile so
+//                                  physical & cinematic views get full ACES Filmic + Linear->sRGB
+//                                  PBR lighting, normal/roughness/metalness maps, Space-Studio IBL
+//                                  reflections, subtle cool-blue space rim, and smooth transitions into
+//                                  the single-pass derivative wireframe + Fresnel hologram in one draw call.
 //  2. VolumetricConeMaterial     - Soft volumetric upward light cone underneath the hologram.
 //  3. HologramPedestalMaterial   - High-contrast emitter base with rotating telemetry rings.
 //  4. HologramScanPlaneMaterial  - Glowing horizontal laser scan plane that sweeps vertically
@@ -15,204 +16,181 @@ import * as THREE from 'three';
 
 export type HologramDisplayMode = 'hologram' | 'hybrid' | 'physical';
 
-export interface HologramUniforms {
+export interface EquipmentHologramUniforms {
   uTime: { value: number };
-  uHoloMix: { value: number }; // 0 = physical model, 1 = hologram active
+  uHoloMix: { value: number }; // 0 = physical PBR model, 1 = hologram active
   uScanProgress: { value: number }; // 0..1.35 vertical materialization laser sweep
-  uWireframeBoost: { value: number }; // 1.0 default, 0.45 in hybrid mode
-  uMap: { value: THREE.Texture | null };
-  uHasMap: { value: number };
-  uBaseColor: { value: THREE.Color };
+  uWireframeBoost: { value: number }; // 1.0 default, 0.48 in hybrid mode
   uMinY: { value: number };
   uMaxY: { value: number };
   uMeshToRoot: { value: THREE.Matrix4 };
   uCyanPrimary: { value: THREE.Color };
   uBlueDeep: { value: THREE.Color };
   uWhiteCore: { value: THREE.Color };
+  uRimColor: { value: THREE.Color };
+  uRimStrength: { value: number };
+  uRimPower: { value: number };
 }
 
-const HOLO_BODY_VERTEX = /* glsl */ `
-  varying vec3 vWorldNormal;
-  varying vec3 vViewDir;
-  varying vec2 vUv;
-  varying float vNormY;
-  varying vec3 vRootPos;
+export interface ApplyEquipmentHologramOptions {
+  minY: number;
+  maxY: number;
+  meshToRoot: THREE.Matrix4;
+  rimColor?: string;
+  rimStrength?: number;
+  rimPower?: number;
+}
 
-  uniform float uTime;
+const HOLO_VERT_PARS = /* glsl */ `
+  varying float vHoloNormY;
+  varying vec3 vHoloRootPos;
   uniform float uHoloMix;
   uniform float uScanProgress;
   uniform float uMinY;
   uniform float uMaxY;
   uniform mat4 uMeshToRoot;
-
-  void main() {
-    vUv = uv;
-
-    // Transform vertex into unified equipment root space so y is strictly vertical [uMinY..uMaxY]
-    vec4 rootSpace = uMeshToRoot * vec4(position, 1.0);
-    float span = max(0.001, uMaxY - uMinY);
-    vNormY = clamp((rootSpace.y - uMinY) / span, 0.0, 1.0);
-    vRootPos = rootSpace.xyz / span;
-
-    // Subtle energy pulse along surface normal right as the materialization laser crosses
-    float laserDist = abs(vNormY - uScanProgress);
-    float scanPulse = smoothstep(0.085, 0.0, laserDist) * step(uScanProgress, 1.15) * uHoloMix;
-    vec3 displaced = position + normal * (scanPulse * 0.01);
-
-    vec4 worldPosition = modelMatrix * vec4(displaced, 1.0);
-    vWorldNormal = normalize(mat3(modelMatrix) * normal);
-    vViewDir = normalize(cameraPosition - worldPosition.xyz);
-
-    gl_Position = projectionMatrix * viewMatrix * worldPosition;
-  }
 `;
 
-const HOLO_BODY_FRAGMENT = /* glsl */ `
-  varying vec3 vWorldNormal;
-  varying vec3 vViewDir;
-  varying vec2 vUv;
-  varying float vNormY;
-  varying vec3 vRootPos;
+const HOLO_VERT_BEGIN = /* glsl */ `
+  vec4 holoRootSpace = uMeshToRoot * vec4(transformed, 1.0);
+  float holoSpan = max(0.001, uMaxY - uMinY);
+  vHoloNormY = clamp((holoRootSpace.y - uMinY) / holoSpan, 0.0, 1.0);
+  vHoloRootPos = holoRootSpace.xyz / holoSpan;
 
+  float holoLaserDist = abs(vHoloNormY - uScanProgress);
+  float holoScanPulse = smoothstep(0.085, 0.0, holoLaserDist) * step(uScanProgress, 1.15) * uHoloMix;
+  transformed += normalize(objectNormal) * (holoScanPulse * 0.01);
+`;
+
+const HOLO_FRAG_PARS = /* glsl */ `
+  varying float vHoloNormY;
+  varying vec3 vHoloRootPos;
   uniform float uTime;
   uniform float uHoloMix;
   uniform float uScanProgress;
   uniform float uWireframeBoost;
-  uniform sampler2D uMap;
-  uniform float uHasMap;
-  uniform vec3 uBaseColor;
   uniform vec3 uCyanPrimary;
   uniform vec3 uBlueDeep;
   uniform vec3 uWhiteCore;
+  uniform vec3 uRimColor;
+  uniform float uRimStrength;
+  uniform float uRimPower;
+`;
 
-  void main() {
-    vec3 N = normalize(vWorldNormal);
-    if (!gl_FrontFacing) N = -N;
-    vec3 V = normalize(vViewDir);
+const HOLO_FRAG_COMPOSE = /* glsl */ `
+  vec3 holoN = normalize(normal);
+  vec3 holoV = normalize(vViewPosition);
+  float holoNdotV = clamp(abs(dot(holoN, holoV)), 0.0, 1.0);
 
-    // 1. Sample original model diffuse texture & compute physical shading
-    vec3 texRgb = uBaseColor;
-    if (uHasMap > 0.5) {
-      vec4 sampled = texture2D(uMap, vUv);
-      texRgb = sampled.rgb * uBaseColor;
-    }
+  // Subtle cool-blue space rim light on the physical PBR silhouette
+  float holoPhysRim = pow(1.0 - holoNdotV, uRimPower);
+  float holoRimWeight = mix(0.65, 1.15, clamp(metalnessFactor + (1.0 - roughnessFactor) * 0.4, 0.0, 1.0));
+  outgoingLight += uRimColor * holoPhysRim * uRimStrength * holoRimWeight * (1.0 - uHoloMix);
 
-    vec3 keyLightDir = normalize(vec3(0.55, 0.78, 0.42));
-    vec3 fillLightDir = normalize(vec3(-0.6, 0.35, -0.5));
-    float diffKey = max(dot(N, keyLightDir), 0.0);
-    float diffFill = max(dot(N, fillLightDir), 0.0) * 0.35;
-    float ndotv = abs(dot(N, V));
-    vec3 physicalCol = texRgb * (0.36 + diffKey * 0.78 + diffFill);
+  if (uHoloMix > 0.001) {
+    // Preserve original surface details via linear albedo luminance
+    float holoTexLum = pow(clamp(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0), 0.55);
+    float holoDetailSignal = clamp(holoTexLum * 0.85 + (1.0 - holoNdotV) * 0.38, 0.14, 1.0);
 
-    // Fast path when in physical mode (unselected on planet surface or Original 3D mode)
-    if (uHoloMix <= 0.001) {
-      gl_FragColor = vec4(physicalCol, 1.0);
-      return;
-    }
+    // Fresnel silhouette glow
+    float holoFresnel = pow(1.0 - holoNdotV, 1.75);
+    float holoOuterRim = pow(1.0 - holoNdotV, 3.2);
 
-    // 2. Preserve recognizable surface details (luminance + normal contour)
-    float texLum = dot(texRgb, vec3(0.299, 0.587, 0.114));
-    float detailSignal = clamp(texLum * 0.85 + (1.0 - ndotv) * 0.38, 0.14, 1.0);
+    // Single-pass Anti-Aliased Holographic Wireframe Lattice & Geometric Crease Detection
+    vec3 holoLatticeCoord = vHoloRootPos * 36.0;
+    vec3 holoDLattice = max(fwidth(holoLatticeCoord), vec3(0.0001));
+    vec3 holoLatticeDist = abs(fract(holoLatticeCoord - 0.5) - 0.5) / holoDLattice;
+    float holoMinLattice = min(holoLatticeDist.x, min(holoLatticeDist.y, holoLatticeDist.z));
+    float holoWireLattice = 1.0 - smoothstep(0.0, 1.35, holoMinLattice);
 
-    // 3. Fresnel rim lighting (signature cyan-blue holographic silhouette glow)
-    float fresnel = pow(1.0 - ndotv, 1.75);
-    float outerRim = pow(1.0 - ndotv, 3.2);
+    float holoNormalCrease = clamp(length(fwidth(holoN)) * 2.2, 0.0, 1.0);
+    float holoWireSignal = clamp(holoWireLattice * 0.58 + holoNormalCrease * 0.82, 0.0, 1.0) * uWireframeBoost;
 
-    // 4. Single-pass Anti-Aliased Holographic Wireframe Lattice & Geometric Crease Detection
-    //    Uses screen-space derivatives (fwidth) so even 500k-triangle models render crisp
-    //    1px wireframe mesh lines & feature edges in ONE draw call with zero extra vertices!
-    vec3 latticeCoord = vRootPos * 36.0;
-    vec3 dLattice = max(fwidth(latticeCoord), vec3(0.0001));
-    vec3 latticeDist = abs(fract(latticeCoord - 0.5) - 0.5) / dLattice;
-    float minLattice = min(latticeDist.x, min(latticeDist.y, latticeDist.z));
-    float wireLattice = 1.0 - smoothstep(0.0, 1.35, minLattice);
+    // Multi-frequency vertical scanning lines
+    float holoFineScan = sin(vHoloNormY * 160.0 - uTime * 5.8) * 0.5 + 0.5;
+    holoFineScan = smoothstep(0.22, 0.92, holoFineScan);
+    float holoBandScan = sin(vHoloNormY * 22.0 - uTime * 2.35) * 0.5 + 0.5;
 
-    // Geometric feature edges from surface normal curvature derivatives
-    float normalCrease = clamp(length(fwidth(N)) * 2.2, 0.0, 1.0);
-    float wireSignal = clamp(wireLattice * 0.58 + normalCrease * 0.82, 0.0, 1.0) * uWireframeBoost;
+    // Periodic deep-scan laser sheet sweeping bottom to top
+    float holoSweepPos = fract(uTime * 0.28);
+    float holoSweepBeam = smoothstep(0.085, 0.0, abs(vHoloNormY - holoSweepPos));
+    float holoSweepTrail = smoothstep(0.22, 0.0, holoSweepPos - vHoloNormY) * step(vHoloNormY, holoSweepPos) * 0.36;
 
-    // 5. Multi-frequency vertical scanning lines moving upward across the equipment
-    float fineScan = sin(vNormY * 160.0 - uTime * 5.8) * 0.5 + 0.5;
-    fineScan = smoothstep(0.22, 0.92, fineScan);
+    // Organic holographic energy flicker
+    float holoFlicker = 0.94 + 0.06 * sin(uTime * 16.0 + sin(uTime * 6.3) * 2.5);
 
-    float bandScan = sin(vNormY * 22.0 - uTime * 2.35) * 0.5 + 0.5;
+    vec3 holoCore = mix(uBlueDeep, uCyanPrimary, clamp(holoDetailSignal * 0.72 + holoBandScan * 0.28, 0.0, 1.0));
+    vec3 holoCol = holoCore * (0.5 + holoDetailSignal * 0.65);
 
-    // Periodic deep-scan laser sheet sweeping from bottom (0) to top (1)
-    float sweepPos = fract(uTime * 0.28);
-    float sweepBeam = smoothstep(0.085, 0.0, abs(vNormY - sweepPos));
-    float sweepTrail = smoothstep(0.22, 0.0, sweepPos - vNormY) * step(vNormY, sweepPos) * 0.36;
+    holoCol += uCyanPrimary * (holoFresnel * 1.3 + holoFineScan * 0.24 + holoWireSignal * 0.88 + holoSweepTrail);
+    holoCol += uWhiteCore * (holoOuterRim * 0.72 + holoSweepBeam * 0.96 + holoWireSignal * holoSweepBeam * 0.75);
+    holoCol *= holoFlicker * 1.15;
 
-    // 6. Subtle, organic holographic energy flicker
-    float flicker = 0.94 + 0.06 * sin(uTime * 16.0 + sin(uTime * 6.3) * 2.5);
-
-    // 7. Compose holographic color + wireframe overlay
-    vec3 holoCore = mix(uBlueDeep, uCyanPrimary, clamp(detailSignal * 0.72 + bandScan * 0.28, 0.0, 1.0));
-    vec3 holoCol = holoCore * (0.5 + detailSignal * 0.65);
-
-    // Layer in fine raster scanlines, wireframe lattice, Fresnel rim, and traveling deep-scan beam
-    holoCol += uCyanPrimary * (fresnel * 1.3 + fineScan * 0.24 + wireSignal * 0.88 + sweepTrail);
-    holoCol += uWhiteCore * (outerRim * 0.72 + sweepBeam * 0.96 + wireSignal * sweepBeam * 0.75);
-    holoCol *= flicker;
-
-    // In Hybrid mode (uWireframeBoost < 0.6), blend 38% of original physical color into hologram
+    // In Hybrid mode (uWireframeBoost < 0.6), blend rich PBR spacecraft lighting into hologram
     if (uWireframeBoost < 0.6) {
-      holoCol = mix(holoCol, physicalCol * 0.82 + uCyanPrimary * 0.35, 0.38);
+      holoCol = mix(holoCol, outgoingLight * 1.05 + uCyanPrimary * 0.22, 0.54);
     }
 
-    // 8. Activation Materialization Scan Wave (sweeps bottom-to-top when selected)
-    float scanFront = smoothstep(uScanProgress - 0.05, uScanProgress + 0.02, vNormY);
-    float laserLine = smoothstep(0.068, 0.0, abs(vNormY - uScanProgress)) * step(uScanProgress, 1.18);
+    // Activation Materialization Scan Wave
+    float holoScanFront = smoothstep(uScanProgress - 0.05, uScanProgress + 0.02, vHoloNormY);
+    float holoLaserLine = smoothstep(0.068, 0.0, abs(vHoloNormY - uScanProgress)) * step(uScanProgress, 1.18);
 
-    // Hologram opacity: semi-transparent interior (~0.48), strong glowing edges, wireframe & scanbeams (~0.96)
     float holoAlpha = clamp(
-      0.44 + fresnel * 0.44 + wireSignal * 0.32 + fineScan * 0.08 + sweepBeam * 0.34 + laserLine * 0.55,
+      0.44 + holoFresnel * 0.44 + holoWireSignal * 0.32 + holoFineScan * 0.08 + holoSweepBeam * 0.34 + holoLaserLine * 0.55,
       0.38,
       0.96
     );
 
-    // Blend between physical model (before scan wave passes) and materialized hologram (after scan wave passes)
-    float effectiveHolo = uHoloMix * (1.0 - scanFront * 0.88);
-    vec3 finalCol = mix(physicalCol, holoCol, effectiveHolo);
-    finalCol += (uCyanPrimary * 0.95 + uWhiteCore * 1.2) * laserLine * uHoloMix;
+    float holoEffective = uHoloMix * (1.0 - holoScanFront * 0.88);
+    outgoingLight = mix(outgoingLight, holoCol, holoEffective);
+    outgoingLight += (uCyanPrimary * 0.95 + uWhiteCore * 1.2) * holoLaserLine * uHoloMix;
 
-    float finalAlpha = mix(1.0, holoAlpha, effectiveHolo);
-
-    gl_FragColor = vec4(finalCol, finalAlpha);
+    diffuseColor.a = mix(diffuseColor.a, holoAlpha, holoEffective);
   }
 `;
 
-export function createHologramBodyMaterial(
-  map: THREE.Texture | null,
-  baseColor: THREE.Color,
-  minY: number,
-  maxY: number,
-  meshToRoot: THREE.Matrix4
-): THREE.ShaderMaterial {
-  const uniforms: HologramUniforms = {
+/**
+ * Extends a cloned MeshStandardMaterial with physical space rim lighting and the single-pass
+ * holographic wireframe/scanline transition, preserving native PBR lighting, tone mapping, and sRGB output.
+ */
+export function applyEquipmentHologramShader(
+  material: THREE.MeshStandardMaterial,
+  opts: ApplyEquipmentHologramOptions
+): EquipmentHologramUniforms {
+  const uniforms: EquipmentHologramUniforms = {
     uTime: { value: 0 },
     uHoloMix: { value: 0 },
     uScanProgress: { value: 0 },
     uWireframeBoost: { value: 1.0 },
-    uMap: { value: map },
-    uHasMap: { value: map ? 1.0 : 0.0 },
-    uBaseColor: { value: baseColor.clone() },
-    uMinY: { value: minY },
-    uMaxY: { value: maxY },
-    uMeshToRoot: { value: meshToRoot.clone() },
+    uMinY: { value: opts.minY },
+    uMaxY: { value: opts.maxY },
+    uMeshToRoot: { value: opts.meshToRoot.clone() },
     uCyanPrimary: { value: new THREE.Color('#00f0ff') },
     uBlueDeep: { value: new THREE.Color('#0058d6') },
     uWhiteCore: { value: new THREE.Color('#dffbff') },
+    uRimColor: { value: new THREE.Color(opts.rimColor ?? '#58a6ff') },
+    uRimStrength: { value: opts.rimStrength ?? 0.18 },
+    uRimPower: { value: opts.rimPower ?? 3.2 },
   };
 
-  return new THREE.ShaderMaterial({
-    uniforms: uniforms as unknown as Record<string, THREE.IUniform>,
-    vertexShader: HOLO_BODY_VERTEX,
-    fragmentShader: HOLO_BODY_FRAGMENT,
-    transparent: true,
-    depthWrite: true,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-  });
+  material.customProgramCacheKey = () => 'stellarecho-equipment-pbr-holo-v1';
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\n${HOLO_VERT_PARS}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n${HOLO_VERT_BEGIN}`);
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <clipping_planes_pars_fragment>',
+        `#include <clipping_planes_pars_fragment>\n${HOLO_FRAG_PARS}`
+      )
+      .replace('#include <opaque_fragment>', `${HOLO_FRAG_COMPOSE}\n#include <opaque_fragment>`);
+  };
+  material.needsUpdate = true;
+
+  return uniforms;
 }
 
 // ---------------------------------------------------------------------------------------------
