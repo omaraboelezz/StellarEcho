@@ -5546,3 +5546,175 @@ html[dir='rtl'] .astro-contextual-guide {
     z-index: 52;
   }
 }
+
+/* ==========================================================================
+   3D Model Streaming & Decoding Progress HUD
+   ========================================================================== */
+
+.model-loading-hud {
+  position: fixed;
+  left: 1.5rem;
+  bottom: 9.2rem;
+  width: min(340px, calc(100vw - 3rem));
+  padding: 0.72rem 0.9rem;
+  border-radius: 16px;
+  border: 1px solid rgba(0, 240, 255, 0.32);
+  background: linear-gradient(145deg, rgba(6, 14, 32, 0.88) 0%, rgba(4, 10, 24, 0.9) 100%);
+  z-index: 46;
+}
+
+.model-loading-hud.in-cinematic {
+  left: 50%;
+  bottom: auto;
+  top: 5.5rem;
+  transform: translateX(-50%);
+}
+
+.model-loading-row {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.model-loading-preview {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background-color: rgba(15, 23, 42, 0.92);
+  background-size: cover;
+  background-position: center;
+  border: 1px solid rgba(103, 183, 255, 0.48);
+  box-shadow:
+    inset 0 0 12px rgba(2, 6, 23, 0.72),
+    0 0 12px rgba(0, 240, 255, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.model-loading-spin-icon {
+  animation: modelLoaderPulse 1.6s ease-in-out infinite;
+}
+
+.model-loading-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.model-loading-name {
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-loading-status {
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  color: var(--accent-cyan);
+  margin-top: 0.14rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-loading-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.38rem 0.72rem;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fecaca;
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.model-loading-retry-btn:hover {
+  background: rgba(239, 68, 68, 0.28);
+}
+
+.model-loading-track {
+  margin-top: 0.58rem;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.model-loading-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb 0%, #00f0ff 100%);
+  transition: width 0.12s linear;
+}
+
+.model-loading-fill.decoding {
+  width: 100%;
+  background: linear-gradient(90deg, #4f46e5, #00f0ff, #4f46e5);
+  background-size: 200% 100%;
+  animation: modelLoaderShimmer 1.1s linear infinite;
+}
+
+.model-loading-fill.indeterminate {
+  width: 42%;
+  animation: modelLoaderSlide 1.25s ease-in-out infinite;
+}
+
+@keyframes modelLoaderPulse {
+  0%,
+  100% {
+    opacity: 0.7;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes modelLoaderShimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+@keyframes modelLoaderSlide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+@media (max-width: 900px) {
+  .model-loading-hud {
+    left: 0.75rem;
+    right: 0.75rem;
+    width: auto;
+    top: 7.45rem;
+    bottom: auto;
+  }
+
+  .model-loading-hud.in-cinematic {
+    left: 0.75rem;
+    right: 0.75rem;
+    width: auto;
+    top: 4.5rem;
+    bottom: auto;
+    transform: none;
+  }
+}

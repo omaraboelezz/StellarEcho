@@ -48,47 +48,100 @@ interface Entry {
   texture: THREE.Texture | null;
   refs: number;
   timer: ReturnType<typeof setTimeout> | null;
+  controller: AbortController | null;
 }
 
 const cache = new Map<string, Entry>();
 
-let bitmapLoader: THREE.ImageBitmapLoader | null = null;
-function getBitmapLoader() {
-  if (!bitmapLoader) {
-    bitmapLoader = new THREE.ImageBitmapLoader();
-    bitmapLoader.setOptions({ imageOrientation: 'flipY', premultiplyAlpha: 'none' });
+function getHighResTargetWidth(gl: THREE.WebGLRenderer): number {
+  const maxTex = gl.capabilities.maxTextureSize || 4096;
+  if (typeof window === 'undefined') return 0;
+  const effectivePixels = window.innerWidth * Math.min(window.devicePixelRatio || 1, 2);
+  // Displays <= 2560px wide cannot resolve 8K pixels on a sphere; 4K cuts VRAM from 134MB -> 33MB.
+  if (effectivePixels <= 2560) {
+    return Math.min(4096, maxTex);
   }
-  return bitmapLoader;
+  return maxTex < 8192 ? maxTex : 0;
 }
 
-function loadHighRes(url: string, gl: THREE.WebGLRenderer, isColor: boolean): Promise<THREE.Texture> {
-  return new Promise((resolve, reject) => {
-    const onBitmap = (image: ImageBitmap | HTMLImageElement) => {
-      const tex = new THREE.Texture(image as unknown as HTMLImageElement);
-      // an ImageBitmap is already flipped by the loader options
-      tex.flipY = !(typeof ImageBitmap !== 'undefined' && image instanceof ImageBitmap);
-      configureTexture(tex, gl, isColor);
-      tex.needsUpdate = true;
-      gl.initTexture(tex);
-      resolve(tex);
-    };
-    if (typeof createImageBitmap !== 'undefined') {
-      getBitmapLoader().load(url, onBitmap, undefined, reject);
-    } else {
-      new THREE.ImageLoader().load(url, onBitmap, undefined, reject);
+async function loadHighRes(
+  url: string,
+  gl: THREE.WebGLRenderer,
+  isColor: boolean,
+  signal: AbortSignal
+): Promise<THREE.Texture> {
+  if (typeof createImageBitmap !== 'undefined' && typeof fetch !== 'undefined') {
+    const res = await fetch(url, { signal });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} loading texture ${url}`);
     }
+    const blob = await res.blob();
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const targetWidth = getHighResTargetWidth(gl);
+    const bitmapOptions: ImageBitmapOptions = {
+      imageOrientation: 'flipY',
+      premultiplyAlpha: 'none',
+      ...(targetWidth > 0
+        ? {
+            resizeWidth: targetWidth,
+            resizeHeight: Math.round(targetWidth / 2),
+            resizeQuality: 'medium',
+          }
+        : {}),
+    };
+    const bitmap = await createImageBitmap(blob, bitmapOptions);
+    if (signal.aborted) {
+      bitmap.close();
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const tex = new THREE.Texture(bitmap as unknown as HTMLImageElement);
+    tex.flipY = false;
+    configureTexture(tex, gl, isColor);
+    tex.needsUpdate = true;
+    gl.initTexture(tex);
+    return tex;
+  }
+
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    new THREE.ImageLoader().load(
+      url,
+      (image) => {
+        signal.removeEventListener('abort', onAbort);
+        const tex = new THREE.Texture(image);
+        tex.flipY = true;
+        configureTexture(tex, gl, isColor);
+        tex.needsUpdate = true;
+        gl.initTexture(tex);
+        resolve(tex);
+      },
+      undefined,
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
   });
 }
 
 function acquire(url: string, gl: THREE.WebGLRenderer, isColor: boolean) {
   let e = cache.get(url);
   if (!e) {
-    const entry: Entry = { promise: null!, texture: null, refs: 0, timer: null };
-    entry.promise = loadHighRes(url, gl, isColor).then((t) => {
+    const controller = new AbortController();
+    const entry: Entry = { promise: null!, texture: null, refs: 0, timer: null, controller };
+    entry.promise = loadHighRes(url, gl, isColor, controller.signal).then((t) => {
       entry.texture = t;
+      entry.controller = null;
       return t;
     });
-    entry.promise.catch(() => cache.delete(url));
+    entry.promise.catch(() => {
+      if (cache.get(url) === entry) {
+        cache.delete(url);
+      }
+    });
     cache.set(url, entry);
     e = entry;
   }
@@ -104,16 +157,23 @@ function release(url: string) {
   const e = cache.get(url);
   if (!e) return;
   e.refs = Math.max(0, e.refs - 1);
-  if (e.refs === 0 && !e.timer) {
-    e.timer = setTimeout(() => {
-      if (e.refs > 0) return;
+  if (e.refs === 0) {
+    if (!e.texture && e.controller) {
+      e.controller.abort();
       cache.delete(url);
-      if (e.texture) {
-        const img = e.texture.image as unknown;
-        e.texture.dispose();
-        if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) img.close();
-      }
-    }, HIGH_RES_DISPOSE_DELAY_MS);
+      return;
+    }
+    if (!e.timer) {
+      e.timer = setTimeout(() => {
+        if (e.refs > 0) return;
+        cache.delete(url);
+        if (e.texture) {
+          const img = e.texture.image as unknown;
+          e.texture.dispose();
+          if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) img.close();
+        }
+      }, HIGH_RES_DISPOSE_DELAY_MS);
+    }
   }
 }
 
@@ -139,7 +199,11 @@ export function useHighResTexture(url: string | undefined, enabled: boolean, isC
       acquired = true;
       acquire(url, gl, isColor)
         .then((t) => alive && setTex(t))
-        .catch((err) => console.warn('[textures] high-res load failed:', url, err));
+        .catch((err) => {
+          if ((err as { name?: string })?.name !== 'AbortError') {
+            console.warn('[textures] high-res load failed:', url, err);
+          }
+        });
     }, delay);
 
     return () => {

@@ -408,6 +408,13 @@ export const ar: Translations = {
           : 'عمل رائع بإكمال أول اختبار مهمة! واصل استكشاف العوالم والاختبارات لزيادة سلسلتك ونقاط XP.',
     },
   },
+
+  modelLoader: {
+    streamingLabel: 'جارٍ تحميل المجسم ثلاثي الأبعاد…',
+    decodingLabel: 'جارٍ فك ضغط الهندسة ثلاثية الأبعاد…',
+    errorTitle: 'تعذر تحميل المجسم ثلاثي الأبعاد',
+    retryBtn: 'إعادة المحاولة',
+  },
 };
 
 export const arBodies: Record<string, LocalizedBodyFields> = {

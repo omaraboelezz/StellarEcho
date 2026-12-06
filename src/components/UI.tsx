@@ -25,6 +25,7 @@ import {
 import LanguageSwitcher from '../components/LanguageSwitcher';
 import AstroContextualGuide from './AstroGuide/AstroContextualGuide';
 import AstroWelcomeOverlay from './AstroGuide/AstroWelcomeOverlay';
+import ModelLoadingOverlay from './ModelLoadingOverlay';
 import type { ActiveAstroTip } from './AstroGuide/types';
 import type { HologramDisplayMode } from '../lib/hologramShader';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -483,6 +484,14 @@ export default function UI({
             onExit={onExitCinematic}
           />
         </Suspense>
+      )}
+
+      {/* Non-blocking 3D Model Streaming & Decode HUD */}
+      {isExploring && !isAstroWelcomeOpen && (
+        <ModelLoadingOverlay
+          landmark={activeLandmark ?? inspectedLandmark}
+          isCinematic={Boolean(activeLandmark)}
+        />
       )}
 
       {/* Astro Contextual Exploration Guide (non-intrusive tips using seenGuideIds) */}

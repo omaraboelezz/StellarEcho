@@ -359,5 +359,13 @@ export interface Translations {
       firstQuiz: (scoreText?: string) => string;
     };
   };
+
+  // 3D Model Loading HUD
+  modelLoader: {
+    streamingLabel: string;
+    decodingLabel: string;
+    errorTitle: string;
+    retryBtn: string;
+  };
 }
 

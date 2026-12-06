@@ -10,7 +10,7 @@ import { sim } from '../lib/cinematic';
 import { configureTexture, useHighResTexture } from '../lib/textures';
 import { createPlanetMaterial } from '../lib/planetMaterial';
 import LandmarkMarker from '../components/LandmarkMarker';
-import EquipmentSite, { preloadModelsForBody } from './EquipmentSite';
+import EquipmentSite from './EquipmentSite';
 import Atmosphere from './space/Atmosphere';
 import PlanetRings from './space/PlanetRings';
 import { useSunMaterial, SunCorona } from './space/SunSurface';
@@ -206,14 +206,6 @@ const CelestialBody = memo(function CelestialBody({
     [onLandmarkClick]
   );
 
-  // Lazily pre-warm only this planet's 3D equipment models when selected (or hovered on desktop)
-  useEffect(() => {
-    const shouldPreload = isSelected || (hovered && quality.allowHoverPreload);
-    if (shouldPreload && bodyLandmarks.length > 0) {
-      preloadModelsForBody(data.id);
-    }
-  }, [isSelected, hovered, quality.allowHoverPreload, bodyLandmarks.length, data.id]);
-
   // ---- geometry: adaptive tessellation based on device quality tier ----
   const segments: [number, number] = isStar ? quality.sunSegments : quality.planetSegments;
   const cloudSegments: [number, number] = quality.cloudSegments;
@@ -357,33 +349,36 @@ const CelestialBody = memo(function CelestialBody({
             {/*
               Landmarks & 3D equipment models live INSIDE the mesh on purpose: the mesh spins,
               so anything parented here rotates with the surface and stays glued to its latitude/longitude.
+              Keeping a single keyed list prevents unmounting/remounting when switching hologram -> cinematic.
             */}
-            {showMarkers &&
-              bodyLandmarks.map((l) => (
-                <group key={l.id}>
-                  <EquipmentSite
-                    landmark={l}
-                    radius={data.size}
-                    isCinematic={false}
-                    isInspected={inspectedLandmarkId === l.id}
-                    displayMode={hologramDisplayMode}
-                    rescanKey={rescanKey}
-                    onSelect={handleLandmarkSelect}
-                  />
-                  <LandmarkMarker
-                    landmark={l}
-                    lang={lang}
-                    arReady={arReady}
-                    radius={data.size}
-                    isInspected={inspectedLandmarkId === l.id}
-                    onSelect={handleLandmarkSelect}
-                  />
-                </group>
-              ))}
-
-            {cinematicHere && activeLandmark && (
-              <EquipmentSite landmark={activeLandmark} radius={data.size} isCinematic />
-            )}
+            {(showMarkers || cinematicHere) &&
+              bodyLandmarks.map((l) => {
+                const isActiveStory = cinematicHere && activeLandmark?.id === l.id;
+                if (cinematicHere && !isActiveStory) return null;
+                return (
+                  <group key={l.id}>
+                    <EquipmentSite
+                      landmark={l}
+                      radius={data.size}
+                      isCinematic={isActiveStory}
+                      isInspected={!isActiveStory && inspectedLandmarkId === l.id}
+                      displayMode={isActiveStory ? 'physical' : hologramDisplayMode}
+                      rescanKey={rescanKey}
+                      onSelect={isActiveStory ? undefined : handleLandmarkSelect}
+                    />
+                    {showMarkers && (
+                      <LandmarkMarker
+                        landmark={l}
+                        lang={lang}
+                        arReady={arReady}
+                        radius={data.size}
+                        isInspected={inspectedLandmarkId === l.id}
+                        onSelect={handleLandmarkSelect}
+                      />
+                    )}
+                  </group>
+                );
+              })}
           </mesh>
 
           {/* Cloud layer (Earth: translucent; Venus: the opaque sulfuric-acid cloud deck) */}

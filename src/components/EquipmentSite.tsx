@@ -1,23 +1,26 @@
 // src/components/EquipmentSite.tsx
-// Renders the 3D space equipment (.glb model from /public/models/) on the celestial body's
-// surface at its historical (lat, lon) coordinates, and smoothly transforms it into an
-// interactive NASA Holographic Projection when selected.
+// Renders the 3D space equipment (.glb model from /models/optimized/ via modelLoader.ts)
+// on the celestial body's surface at its historical (lat, lon) coordinates, and smoothly
+// transforms it into an interactive NASA Holographic Projection when selected.
 //
 // Performance Optimizations:
-//  - On-demand lazy GLTF loading per selected planet (eliminates 121.68 MB startup preload).
-//  - O(1) analytic bounding-sphere raycasting (eliminates 1.68M-triangle CPU raycast on mousemove).
-//  - Single-pass derivative wireframe + Fresnel shader (eliminates 1.5M-line duplicate wireframe pass).
-//  - Cached GLB bounding-box normalization per URL (eliminates repeated 500k-vertex Box3 scans).
-//  - Back-hemisphere horizon occlusion culling (skips rendering models on the far side of a planet).
-//  - Zero scene PointLights (prevents planet MeshStandardMaterial shader recompilations).
+//  - True on-demand streaming: models download ONLY when inspected, playing cinematic, or cached.
+//  - Meshopt + WebP optimized GLBs (178.8 MB -> 6.55 MB total; ~0.4-0.66 MB per mission).
+//  - Request deduplication + AbortController cancellation on unmount/switch.
+//  - O(1) analytic bounding-sphere raycasting (zero CPU mesh raycast).
+//  - Single-pass derivative wireframe + Fresnel shader (zero duplicate wireframe draw call).
+//  - Cached GLB bounding-box normalization per URL + shared static hit/pedestal/cone geometries.
+//  - Back-hemisphere horizon occlusion culling on planetary orbit view.
 
-import { Suspense, useMemo, useState, useEffect, useRef, memo } from 'react';
-import { useFrame } from '@react-three/fiber';
-import { useGLTF, Sparkles } from '@react-three/drei';
+import { useMemo, useState, useEffect, useRef, memo } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
+import { Sparkles } from '@react-three/drei';
 import * as THREE from 'three';
-import { getLandmarksForBody, type Landmark } from '../data/landmarks';
+import type { Landmark } from '../data/landmarks';
 import { latLonToVector3 } from '../lib/cinematic';
 import { getDeviceQualityProfile } from '../lib/deviceQuality';
+import { isModelCached } from '../lib/modelLoader';
+import { useModelAsset } from '../hooks/useModelAsset';
 import {
   createHologramBodyMaterial,
   createHologramPedestalMaterial,
@@ -44,29 +47,19 @@ interface CachedGLBMeta {
 }
 
 const glbMetaCache = new Map<string, CachedGLBMeta>();
-const preloadedUrls = new Set<string>();
 
-/**
- * Lazily preloads only the 3D equipment models belonging to a specific celestial body
- * (e.g. when the user hovers or selects that planet), avoiding a 121 MB startup download.
- */
-export function preloadModelsForBody(bodyId: string) {
-  const list = getLandmarksForBody(bodyId);
-  for (let i = 0; i < list.length; i++) {
-    const url = list[i].modelUrl;
-    if (url && !preloadedUrls.has(url)) {
-      preloadedUrls.add(url);
-      useGLTF.preload(url);
-    }
-  }
-}
-
-// Shared static geometries for pedestals, scan discs, and volumetric cones (0 per-mount allocations)
+// Shared static geometries & hit-proxy material (zero per-mount allocations)
 const SHARED_UNIT_PLANE = new THREE.PlaneGeometry(1, 1);
 const SHARED_VOLUMETRIC_CONE = new THREE.CylinderGeometry(0.96, 0.34, 0.9, 36, 1, true);
 const SHARED_FALLBACK_OCTA = new THREE.OctahedronGeometry(0.32, 1);
+const SHARED_HIT_PLANE = new THREE.PlaneGeometry(0.001, 0.001);
+const SHARED_HIT_MAT = new THREE.MeshBasicMaterial({
+  transparent: true,
+  opacity: 0,
+  depthWrite: false,
+});
 
-// O(1) Analytic Sphere Raycast for equipment hit-testing (replaces 500,000-triangle mesh raycast!)
+// O(1) Analytic Sphere Raycast for equipment hit-testing
 const _hitSphere = new THREE.Sphere();
 const _hitPoint = new THREE.Vector3();
 const _worldScale = new THREE.Vector3();
@@ -86,19 +79,21 @@ function equipmentSphereRaycast(
 }
 
 interface HolographicGLBProps {
+  scene: THREE.Group;
   url: string;
   isHoloActive: boolean;
   displayMode: HologramDisplayMode;
   rescanKey: number;
 }
 
-function HolographicGLBModel({
+const HolographicGLBModel = memo(function HolographicGLBModel({
+  scene,
   url,
   isHoloActive,
   displayMode,
   rescanKey,
 }: HolographicGLBProps) {
-  const { scene } = useGLTF(url);
+  const gl = useThree((s) => s.gl);
   const scanPlaneRef = useRef<THREE.Mesh>(null);
   const scanProgressRef = useRef(0);
   const holoMixRef = useRef(0);
@@ -106,7 +101,6 @@ function HolographicGLBModel({
   const prevRescanKey = useRef(rescanKey);
 
   const { rootGroup, bodyMaterials, scanPlaneMaterial, modelHeight, modelRadius } = useMemo(() => {
-    // Compute & cache bounding-box normalization once per GLTF URL
     let meta = glbMetaCache.get(url);
     if (!meta) {
       scene.updateMatrixWorld(true);
@@ -133,12 +127,14 @@ function HolographicGLBModel({
     root.updateMatrixWorld(true);
 
     const bMats: THREE.ShaderMaterial[] = [];
+    const maxAnisotropy = Math.min(
+      gl.capabilities.getMaxAnisotropy(),
+      getDeviceQualityProfile().maxAnisotropy
+    );
 
     root.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
-        // Disable expensive 500,000-triangle CPU raycasting on the high-poly GLB mesh;
-        // hit-testing is handled by the O(1) analytic bounding-sphere proxy mesh.
         mesh.raycast = () => null;
 
         const origMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
@@ -148,6 +144,10 @@ function HolographicGLBModel({
         if (origMat && (origMat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
           const std = origMat as THREE.MeshStandardMaterial;
           map = std.map ?? null;
+          if (map && map.anisotropy !== maxAnisotropy) {
+            map.anisotropy = maxAnisotropy;
+            map.needsUpdate = true;
+          }
           if (std.color) baseColor = std.color.clone();
         }
 
@@ -174,7 +174,7 @@ function HolographicGLBModel({
       modelHeight: meta.maxY - meta.minY,
       modelRadius: meta.horizRadius,
     };
-  }, [scene, url]);
+  }, [scene, url, gl]);
 
   // Dispose custom shader materials on unmount
   useEffect(() => {
@@ -264,17 +264,17 @@ function HolographicGLBModel({
       />
     </group>
   );
-}
+});
 
 /**
- * Lightweight animated holographic wireframe beacon displayed while the high-res .glb model
- * streams in asynchronously on demand.
+ * Lightweight animated holographic wireframe beacon displayed before a model is selected
+ * and while the optimized .glb streams in asynchronously on demand.
  */
-function FallbackEquipment() {
+function FallbackEquipment({ pulsing = false }: { pulsing?: boolean }) {
   const ref = useRef<THREE.Mesh>(null);
   useFrame((state) => {
     if (ref.current) {
-      ref.current.rotation.y = state.clock.elapsedTime * 1.8;
+      ref.current.rotation.y = state.clock.elapsedTime * (pulsing ? 2.4 : 1.4);
     }
   });
   return (
@@ -285,10 +285,10 @@ function FallbackEquipment() {
       raycast={() => null}
     >
       <meshBasicMaterial
-        color="#00f0ff"
+        color={pulsing ? '#38bdf8' : '#00f0ff'}
         wireframe
         transparent
-        opacity={0.78}
+        opacity={pulsing ? 0.9 : 0.65}
         toneMapped={false}
       />
     </mesh>
@@ -315,6 +315,12 @@ const EquipmentSite = memo(function EquipmentSite({
   const contentGroupRef = useRef<THREE.Group>(null);
   const modelGroupRef = useRef<THREE.Group>(null);
   const coneMeshRef = useRef<THREE.Mesh>(null);
+
+  // Stream the 3D GLB ONLY when this landmark is actively inspected, in cinematic mode, or already cached
+  const shouldLoadModel =
+    Boolean(landmark.modelUrl) &&
+    (isInspected || isCinematic || isModelCached(landmark.modelUrl));
+  const { snapshot: modelSnap } = useModelAsset(landmark.modelUrl, shouldLoadModel);
 
   const { position, quaternion } = useMemo(() => {
     const p = latLonToVector3(landmark.lat, landmark.lon, radius);
@@ -345,9 +351,6 @@ const EquipmentSite = memo(function EquipmentSite({
     const dt = Math.min(rawDelta, 0.05);
     const elapsed = state.clock.elapsedTime;
 
-    // Back-hemisphere horizon occlusion culling:
-    // If this equipment site is rotated onto the far side of the planet sphere away from the camera,
-    // skip rendering its 250k-500k triangle mesh completely!
     if (anchorRef.current && contentGroupRef.current) {
       if (isInspected || isCinematic) {
         contentGroupRef.current.visible = true;
@@ -398,6 +401,9 @@ const EquipmentSite = memo(function EquipmentSite({
 
   const quality = useMemo(() => getDeviceQualityProfile(), []);
   const pedestalSize = baseScale * 2.5;
+  const loadedScene = modelSnap?.status === 'ready' ? modelSnap.gltf?.scene ?? null : null;
+  const isStreaming =
+    modelSnap?.status === 'loading' || modelSnap?.status === 'decoding';
 
   return (
     <group
@@ -407,11 +413,13 @@ const EquipmentSite = memo(function EquipmentSite({
       quaternion={quaternion}
     >
       <group ref={contentGroupRef}>
-        {/* O(1) Analytic Bounding-Sphere Hit Proxy (replaces 500,000-triangle GLB raycasting) */}
+        {/* O(1) Analytic Bounding-Sphere Hit Proxy */}
         {!isCinematic && onSelect && (
           <mesh
             position={[0, baseScale * 0.4, 0]}
             scale={baseScale}
+            geometry={SHARED_HIT_PLANE}
+            material={SHARED_HIT_MAT}
             raycast={equipmentSphereRaycast}
             onClick={(e) => {
               e.stopPropagation();
@@ -427,10 +435,7 @@ const EquipmentSite = memo(function EquipmentSite({
               setHovered(false);
               document.body.style.cursor = 'auto';
             }}
-          >
-            <planeGeometry args={[0.001, 0.001]} />
-            <meshBasicMaterial transparent opacity={0} depthWrite={false} />
-          </mesh>
+          />
         )}
 
         {/* Holographic Projector Pedestal & Dark Contrast Well on the planetary surface */}
@@ -460,19 +465,18 @@ const EquipmentSite = memo(function EquipmentSite({
           />
         )}
 
-        {/* 3D Equipment Model with Single-Pass Physical -> Holographic Shader */}
+        {/* 3D Equipment Model (streams on demand; shows wireframe beacon before selection or while loading) */}
         <group ref={modelGroupRef} scale={baseScale} position={[0, surfaceSink, 0]}>
-          {landmark.modelUrl ? (
-            <Suspense fallback={<FallbackEquipment />}>
-              <HolographicGLBModel
-                url={landmark.modelUrl}
-                isHoloActive={isHoloActive}
-                displayMode={displayMode}
-                rescanKey={rescanKey}
-              />
-            </Suspense>
+          {loadedScene && landmark.modelUrl ? (
+            <HolographicGLBModel
+              scene={loadedScene}
+              url={landmark.modelUrl}
+              isHoloActive={isHoloActive}
+              displayMode={displayMode}
+              rescanKey={rescanKey}
+            />
           ) : (
-            <FallbackEquipment />
+            <FallbackEquipment pulsing={isStreaming} />
           )}
         </group>
 

@@ -404,5 +404,12 @@ export const en: Translations = {
           : 'Awesome job completing your first mission quiz! Keep exploring worlds and quizzes to build your streak and XP.',
     },
   },
+
+  modelLoader: {
+    streamingLabel: 'Streaming 3D model…',
+    decodingLabel: 'Decoding 3D geometry…',
+    errorTitle: 'Unable to load 3D spacecraft model',
+    retryBtn: 'Retry',
+  },
 };
 
