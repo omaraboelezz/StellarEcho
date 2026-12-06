@@ -335,5 +335,29 @@ export interface Translations {
       solarSystemAtlas: string;
     };
   };
+
+  // Astro Virtual Guide & Welcome Experience
+  astroGuide: {
+    name: string;
+    roleBadge: string;
+    characterAlt: string;
+    welcomeDialogLabel: string;
+    welcomeParagraphs: [string, string, string, string];
+    startExploringCta: string;
+    continueExploringCta: string;
+    closeGuideAria: string;
+    reopenButtonLabel: string;
+    reopenButtonTitle: string;
+    contextualBadge: string;
+    gotItCta: string;
+    dismissTipAria: string;
+    tips: {
+      firstPlanet: (name?: string) => string;
+      firstHologram: (name?: string) => string;
+      firstMission: (name?: string) => string;
+      firstStory: (name?: string) => string;
+      firstQuiz: (scoreText?: string) => string;
+    };
+  };
 }
 

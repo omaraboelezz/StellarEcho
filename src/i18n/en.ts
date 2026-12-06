@@ -361,5 +361,48 @@ export const en: Translations = {
       solarSystemAtlas: 'StellarEcho',
     },
   },
+
+  astroGuide: {
+    name: 'Astro',
+    roleBadge: 'ASTRO · VIRTUAL SPACE GUIDE',
+    characterAlt: 'Astro, StellarEcho virtual space exploration guide',
+    welcomeDialogLabel: 'Welcome to StellarEcho with Astro',
+    welcomeParagraphs: [
+      'Hey, Explorer! Welcome to StellarEcho.',
+      "I'm Astro, your personal space exploration guide.",
+      "Together, we'll travel across the solar system, discover fascinating worlds, explore historic space missions, and uncover the mysteries of the universe.",
+      'Ready to begin your journey?',
+    ],
+    startExploringCta: 'Start Exploring',
+    continueExploringCta: 'Continue Exploring',
+    closeGuideAria: 'Close Astro introduction',
+    reopenButtonLabel: 'Astro Guide',
+    reopenButtonTitle: 'Meet Astro — replay platform introduction',
+    contextualBadge: 'ASTRO TIP',
+    gotItCta: 'Got it',
+    dismissTipAria: 'Dismiss Astro tip',
+    tips: {
+      firstPlanet: (name?: string) =>
+        name
+          ? `Welcome to ${name}! Drag to orbit, scroll to zoom, and check the side panel for telemetry and surface missions.`
+          : 'Drag to orbit around this world, scroll to zoom in, and explore its telemetry and missions.',
+      firstHologram: (name?: string) =>
+        name
+          ? `You're inspecting ${name} in 3D hologram mode! Rotate it 360°, switch visual modes below, or launch its narrated story.`
+          : 'Rotate this 3D hologram freely, switch between Hologram, Wireframe, and Physical modes, or launch its story.',
+      firstMission: (name?: string) =>
+        name
+          ? `Real space missions await on ${name}! Select any glowing surface beacon or mission card to explore historic spacecraft.`
+          : 'Historic space missions are ready to explore! Select any glowing surface beacon or mission card to dive in.',
+      firstStory: (name?: string) =>
+        name
+          ? `Enjoy ${name}'s audio-synced 3D story! Pause anytime, scrub the timeline, or jump directly to any chapter below.`
+          : 'Enjoy this audio-synced 3D story! Pause anytime, scrub the timeline, or jump directly to any chapter below.',
+      firstQuiz: (scoreText?: string) =>
+        scoreText
+          ? `Awesome job completing your first mission quiz (${scoreText})! Keep exploring worlds and quizzes to build your streak and XP.`
+          : 'Awesome job completing your first mission quiz! Keep exploring worlds and quizzes to build your streak and XP.',
+    },
+  },
 };
 

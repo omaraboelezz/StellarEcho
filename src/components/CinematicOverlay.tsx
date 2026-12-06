@@ -1,8 +1,8 @@
 // src/components/CinematicOverlay.tsx
-// HUD shown while a landmark story plays: title, chapter navigation, captions, progress,
-// play/pause/mute/replay/exit, and the interactive Mission Knowledge Quiz that unlocks
-// once the student reaches the end of the equipment timeline.
-import { lazy, Suspense, useEffect, useState } from 'react';
+// HUD shown while a landmark story plays: title, chapter navigation, synchronized sentence
+// captions, playback & chapter progress, play/pause/mute/replay/exit, and the interactive
+// Mission Knowledge Quiz that unlocks once the student reaches the end of the timeline.
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Play,
@@ -18,7 +18,9 @@ import {
 } from 'lucide-react';
 import type { Landmark } from '../data/landmarks';
 import type { LandmarkQuiz } from '../data/quizzes';
-import type { CinematicTimeline, TimelineSnapshot } from '../lib/CinematicTimeline';
+import type { CinematicTimeline } from '../lib/CinematicTimeline';
+import { formatTimeSeconds } from '../lib/storySync';
+import { useStorySync } from '../hooks/useStorySync';
 import type { QuizRecord } from '../lib/streak';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -60,18 +62,23 @@ export default function CinematicOverlay({
   onQuizComplete,
   onExit,
 }: Props) {
-  const {
-    lang,
-    isRtl,
-    t,
-    getLocalizedBody,
-    getLocalizedChapters,
-  } = useLanguage();
+  const { lang, isRtl, t, getLocalizedBody, getLocalizedChapters } = useLanguage();
 
-  const [snap, setSnap] = useState<TimelineSnapshot>(() => timeline.snapshot());
   const [quizOpen, setQuizOpen] = useState(false);
   const [reachedEnd, setReachedEnd] = useState(false);
   const [quiz, setQuiz] = useState<LandmarkQuiz | undefined>(undefined);
+
+  const chapters = useMemo(
+    () => getLocalizedChapters(landmark),
+    [getLocalizedChapters, landmark]
+  );
+
+  const { snapshot: snap, sync } = useStorySync(timeline, chapters, quizOpen);
+
+  // Reset completion banner state when switching landmarks
+  useEffect(() => {
+    setReachedEnd(false);
+  }, [landmark.id]);
 
   // Lazily load quiz data (+ Arabic quiz translations only when lang === 'ar')
   useEffect(() => {
@@ -118,43 +125,17 @@ export default function CinematicOverlay({
     };
   }, [landmark.id, lang]);
 
-  // Poll timeline snapshot only while quiz is closed and only re-render when visible fields change
-  useEffect(() => {
-    if (quizOpen) return;
-    const id = setInterval(() => {
-      const next = timeline.snapshot();
-      setSnap((prev) => {
-        if (
-          prev.status === next.status &&
-          prev.muted === next.muted &&
-          prev.audioBlocked === next.audioBlocked &&
-          prev.audioFailed === next.audioFailed &&
-          prev.loading === next.loading &&
-          Math.round(prev.progress * 250) === Math.round(next.progress * 250)
-        ) {
-          return prev;
-        }
-        return next;
-      });
-    }, 100);
-    return () => clearInterval(id);
-  }, [timeline, quizOpen]);
-
-  const chapters = getLocalizedChapters(landmark);
-  let idx = 0;
-  chapters.forEach((c, i) => {
-    if (snap.progress >= c.at) idx = i;
-  });
-  const chapter = chapters[idx];
+  const activeChapterIndex = Math.max(0, sync.chapterIndex);
+  const chapter = sync.chapter ?? chapters[0];
   const ended = snap.status === 'ended';
-  const isLastChapter = idx >= chapters.length - 1;
+  const isLastChapter = chapters.length > 0 && activeChapterIndex >= chapters.length - 1;
 
   // Unlock the quiz automatically once the student reaches the final chapter or timeline ends
   useEffect(() => {
-    if (ended || isLastChapter) {
+    if (ended || sync.isComplete || isLastChapter) {
       setReachedEnd(true);
     }
-  }, [ended, isLastChapter]);
+  }, [ended, sync.isComplete, isLastChapter]);
 
   const localizedBody = getLocalizedBody(landmark.bodyId);
   const planetName =
@@ -166,14 +147,31 @@ export default function CinematicOverlay({
   const jumpToChapter = (chapterIndex: number) => {
     const target = chapters[chapterIndex];
     if (!target) return;
-    timeline.seek(Math.min(0.99, target.at + 0.005));
-    setSnap(timeline.snapshot());
+    timeline.seekToTime(target.start);
   };
 
   const handleOpenQuiz = () => {
     timeline.pause();
     setQuizOpen(true);
   };
+
+  // Resolve what sentence to display without ever showing future sentences prematurely:
+  // - Active segment -> show segment text
+  // - Brief breath pause (<= 1.0s) after a finished segment -> hold previous segment dimmed
+  // - Longer gap or pre-start silence -> show subtle ambient pause indicator
+  const activeText = sync.segment
+    ? sync.segment.text
+    : sync.inGap && sync.previousSegment && sync.gapDuration <= 1.0
+      ? sync.previousSegment.text
+      : null;
+  const isResting = !sync.segment && activeText !== null;
+  const sentenceKey = sync.segment
+    ? `seg-${activeChapterIndex}-${sync.segmentIndex}`
+    : isResting
+      ? `seg-${activeChapterIndex}-${sync.previousSegmentIndex}`
+      : `gap-${activeChapterIndex}`;
+
+  const totalDuration = snap.duration > 0 ? snap.duration : 1;
 
   return (
     <div className="cinematic-hud" dir={isRtl ? 'rtl' : 'ltr'} aria-live="polite">
@@ -231,7 +229,7 @@ export default function CinematicOverlay({
         </div>
       )}
 
-      {/* Bottom: quiz unlock prompt + chapter caption + timeline controls */}
+      {/* Bottom: quiz unlock prompt + synchronized chapter/sentence caption + timeline controls */}
       <div className="cinematic-bottom">
         {/* Quiz Unlock Banner (automatically appears once the final chapter or end is reached) */}
         <AnimatePresence>
@@ -304,30 +302,38 @@ export default function CinematicOverlay({
           )}
         </AnimatePresence>
 
-        {/* Chapter Caption Card */}
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={`${idx}-${chapter.title}`}
-            initial={{ opacity: 0, y: 12 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.35 }}
-            className="interactive glass-panel cinematic-caption-card"
-          >
+        {/* Chapter Caption Card (stays stably mounted while chapter & sentence animate smoothly) */}
+        {chapter && (
+          <div className="interactive glass-panel cinematic-caption-card">
             <div className="cinematic-caption-top">
               <h3 className="cinematic-chapter-title">
                 <span className="cinematic-chapter-step">
-                  {t.cinematic.chapterCounter(idx + 1, chapters.length)}
+                  {t.cinematic.chapterCounter(activeChapterIndex + 1, chapters.length)}
                 </span>
-                {chapter.title}
+                <AnimatePresence mode="wait">
+                  <motion.span
+                    key={`title-${activeChapterIndex}-${chapter.title}`}
+                    initial={{ opacity: 0, y: 4 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.2 }}
+                  >
+                    {chapter.title}
+                  </motion.span>
+                </AnimatePresence>
               </h3>
 
-              {/* Step through chapters manually */}
+              {/* Segment counter + step through chapters manually */}
               <div className="cinematic-chapter-arrows">
+                {chapter.segments.length > 1 && sync.segmentIndex >= 0 && (
+                  <span className="cinematic-segment-badge">
+                    {sync.segmentIndex + 1} / {chapter.segments.length}
+                  </span>
+                )}
                 <button
                   type="button"
-                  disabled={idx === 0}
-                  onClick={() => jumpToChapter(idx - 1)}
+                  disabled={activeChapterIndex === 0}
+                  onClick={() => jumpToChapter(activeChapterIndex - 1)}
                   className="cinematic-step-btn"
                   aria-label={t.cinematic.previousChapterTitle}
                 >
@@ -335,8 +341,8 @@ export default function CinematicOverlay({
                 </button>
                 <button
                   type="button"
-                  disabled={idx >= chapters.length - 1}
-                  onClick={() => jumpToChapter(idx + 1)}
+                  disabled={activeChapterIndex >= chapters.length - 1}
+                  onClick={() => jumpToChapter(activeChapterIndex + 1)}
                   className="cinematic-step-btn"
                   aria-label={t.cinematic.nextChapterTitle}
                 >
@@ -345,7 +351,48 @@ export default function CinematicOverlay({
               </div>
             </div>
 
-            <p className="cinematic-caption-text">{chapter.caption}</p>
+            {/* Subtle Chapter Progress Indicator */}
+            <div
+              className="cinematic-chapter-progress-track"
+              aria-hidden="true"
+            >
+              <div
+                className="cinematic-chapter-progress-fill"
+                style={{ width: `${Math.round(sync.chapterProgress * 100)}%` }}
+              />
+            </div>
+
+            {/* Synchronized Sentence Stage */}
+            <div className="cinematic-sentence-stage">
+              <AnimatePresence mode="wait">
+                {activeText !== null ? (
+                  <motion.p
+                    key={sentenceKey}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: isResting ? 0.62 : 1, y: 0 }}
+                    exit={{ opacity: 0, y: -4 }}
+                    transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+                    className={`cinematic-caption-text${isResting ? ' cinematic-caption-resting' : ''}`}
+                  >
+                    {activeText}
+                  </motion.p>
+                ) : (
+                  <motion.div
+                    key={sentenceKey}
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 0.55 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.2 }}
+                    className="cinematic-gap-indicator"
+                    aria-hidden="true"
+                  >
+                    <span />
+                    <span />
+                    <span />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
 
             {/* Chapter dots / quick jump */}
             <div className="cinematic-chapter-pills">
@@ -354,14 +401,16 @@ export default function CinematicOverlay({
                   key={`${i}-${c.title}`}
                   type="button"
                   onClick={() => jumpToChapter(i)}
-                  className={`cinematic-chapter-dot ${i === idx ? 'active' : i < idx ? 'passed' : ''}`}
+                  className={`cinematic-chapter-dot ${
+                    i === activeChapterIndex ? 'active' : i < activeChapterIndex ? 'passed' : ''
+                  }`}
                 >
                   {i + 1}. {c.title}
                 </button>
               ))}
             </div>
-          </motion.div>
-        </AnimatePresence>
+          </div>
+        )}
 
         {/* Playback Controls */}
         <div className="interactive glass-panel cinematic-controls" dir="ltr">
@@ -385,13 +434,31 @@ export default function CinematicOverlay({
             )}
           </button>
 
+          <span className="cinematic-time-readout" aria-label="Playback time">
+            {formatTimeSeconds(snap.currentTime)} / {formatTimeSeconds(snap.duration)}
+          </span>
+
           <div
             className="cinematic-scrub-track"
+            role="slider"
+            tabIndex={0}
+            aria-label={lang === 'ar' ? 'شريط التقدم الزمني' : 'Story timeline scrubber'}
+            aria-valuemin={0}
+            aria-valuemax={Math.round(snap.duration)}
+            aria-valuenow={Math.round(snap.currentTime)}
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect();
               const ratio = (e.clientX - rect.left) / Math.max(1, rect.width);
               timeline.seek(ratio);
-              setSnap(timeline.snapshot());
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                timeline.seekToTime(snap.currentTime + 5);
+              } else if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                timeline.seekToTime(snap.currentTime - 5);
+              }
             }}
             title={lang === 'ar' ? 'انقر للتنقل عبر الخط الزمني' : 'Click to scrub timeline'}
           >
@@ -399,6 +466,17 @@ export default function CinematicOverlay({
               className="cinematic-scrub-fill"
               style={{ width: `${snap.progress * 100}%` }}
             />
+            {chapters.slice(1).map((c, idx) => {
+              const leftPct = Math.max(0, Math.min(100, (c.start / totalDuration) * 100));
+              return (
+                <span
+                  key={`marker-${idx}-${c.start}`}
+                  className="cinematic-scrub-marker"
+                  style={{ left: `${leftPct}%` }}
+                  aria-hidden="true"
+                />
+              );
+            })}
           </div>
 
           <button

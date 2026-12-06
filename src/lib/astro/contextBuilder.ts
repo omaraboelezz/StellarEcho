@@ -13,6 +13,7 @@ import {
   landmarks,
   type Landmark,
 } from '../../data/landmarks.js';
+import { resolveStorySync } from '../storySync.js';
 import { planetResources } from '../../data/resources.js';
 
 export interface ExplorationContextInput {
@@ -181,13 +182,22 @@ function serializeBody(body: PlanetData, includeResources = false): CompactBodyC
 
 function serializeLandmark(l: Landmark, progress?: number): CompactLandmarkContext {
   const chapters = getChapters(l);
-  let idx = 0;
-  if (typeof progress === 'number') {
-    chapters.forEach((c, i) => {
-      if (progress >= c.at) idx = i;
-    });
-  }
-  const ch = chapters[idx];
+  const totalDuration =
+    chapters.length > 0 ? chapters[chapters.length - 1].end : l.fallbackDuration;
+  const normalizedProgress =
+    typeof progress === 'number' && Number.isFinite(progress)
+      ? Math.max(0, Math.min(1, progress))
+      : 0;
+  const sync = resolveStorySync(
+    chapters,
+    normalizedProgress * totalDuration,
+    typeof progress === 'number' && normalizedProgress >= 1
+  );
+  const ch = sync.chapter;
+  const caption =
+    sync.segment?.text ??
+    sync.previousSegment?.text ??
+    (ch ? ch.segments.map((s) => s.text).join(' ') : '');
 
   return {
     id: l.id,
@@ -199,7 +209,12 @@ function serializeLandmark(l: Landmark, progress?: number): CompactLandmarkConte
     status: l.status,
     coordinates: { lat: l.lat, lon: l.lon },
     currentChapter: ch
-      ? { index: idx + 1, total: chapters.length, title: ch.title, caption: ch.caption }
+      ? {
+          index: Math.max(0, sync.chapterIndex) + 1,
+          total: chapters.length,
+          title: ch.title,
+          caption,
+        }
       : undefined,
     story: l.story,
   };

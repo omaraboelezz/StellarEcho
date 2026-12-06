@@ -9,9 +9,9 @@ import {
   RotateCcw,
   AlertCircle,
   Compass,
-  Bot,
   MessageSquarePlus,
 } from 'lucide-react';
+import AstroCharacter from '../AstroGuide/AstroCharacter';
 import {
   classifyQueryIntent,
   getContextualSuggestions,
@@ -30,6 +30,7 @@ interface Props {
   isExploring: boolean;
   selectedBodyId: string | null;
   activeLandmarkId: string | null;
+  hologramOpen?: boolean;
   drawerCollapsed?: boolean;
   timelineProgress?: number;
   currentStreak: number;
@@ -93,6 +94,7 @@ export default function AstroChat({
   isExploring,
   selectedBodyId,
   activeLandmarkId,
+  hologramOpen = false,
   drawerCollapsed = false,
   timelineProgress,
   currentStreak,
@@ -310,7 +312,7 @@ export default function AstroChat({
 
   return (
     <div
-      className={`astro-root ${drawerOpen ? 'with-drawer' : ''} ${drawerOpen && drawerCollapsed ? 'drawer-collapsed' : ''}`}
+      className={`astro-root ${drawerOpen ? 'with-drawer' : ''} ${hologramOpen ? 'with-hologram' : ''} ${drawerOpen && drawerCollapsed ? 'drawer-collapsed' : ''}`}
       dir={isRtl ? 'rtl' : 'ltr'}
     >
       <AnimatePresence mode="wait">
@@ -328,7 +330,13 @@ export default function AstroChat({
             aria-label={t.astro.fabAria}
           >
             <span className="astro-launcher-orb">
-              <Sparkles size={20} color="#ffffff" />
+              <AstroCharacter
+                variant="avatar"
+                size="md"
+                mood="idle"
+                className="astro-chat-launcher-avatar"
+                alt={t.astroGuide.name}
+              />
             </span>
             <span className="astro-launcher-text">
               <span className="astro-launcher-title">{t.astro.fabTitle}</span>
@@ -360,7 +368,14 @@ export default function AstroChat({
             <header className="astro-header">
               <div className="astro-header-brand">
                 <div className="astro-avatar">
-                  <Bot size={20} color="#67b7ff" />
+                  <AstroCharacter
+                    variant="avatar"
+                    size="md"
+                    mood={isLoading ? 'thinking' : 'idle'}
+                    animationState={isLoading ? 'thinking' : 'idle'}
+                    className="astro-chat-header-avatar"
+                    alt={t.astroGuide.name}
+                  />
                   <span className="astro-online-dot" />
                 </div>
                 <div>
@@ -451,7 +466,14 @@ export default function AstroChat({
                 >
                   {m.role === 'model' && (
                     <div className="astro-msg-avatar">
-                      <Sparkles size={13} color="#67b7ff" />
+                      <AstroCharacter
+                        variant="avatar"
+                        size="sm"
+                        mood="explaining"
+                        animateIdle={false}
+                        className="astro-chat-msg-avatar"
+                        alt={t.astroGuide.name}
+                      />
                     </div>
                   )}
                   <div className={`astro-msg-bubble ${m.role}`}>
@@ -480,7 +502,14 @@ export default function AstroChat({
               {isLoading && streamingText && (
                 <div className="astro-msg-row model">
                   <div className="astro-msg-avatar">
-                    <Sparkles size={13} color="#67b7ff" />
+                    <AstroCharacter
+                      variant="avatar"
+                      size="sm"
+                      mood="explaining"
+                      animationState="speaking"
+                      className="astro-chat-msg-avatar"
+                      alt={t.astroGuide.name}
+                    />
                   </div>
                   <div className="astro-msg-bubble model">
                     {renderFormattedText(streamingText)}
@@ -492,7 +521,14 @@ export default function AstroChat({
               {isLoading && !streamingText && (
                 <div className="astro-msg-row model">
                   <div className="astro-msg-avatar">
-                    <Sparkles size={13} color="#67b7ff" />
+                    <AstroCharacter
+                      variant="avatar"
+                      size="sm"
+                      mood="thinking"
+                      animationState="thinking"
+                      className="astro-chat-msg-avatar"
+                      alt={t.astroGuide.name}
+                    />
                   </div>
                   <div className="astro-msg-bubble model typing">
                     <span className="astro-typing-dots">

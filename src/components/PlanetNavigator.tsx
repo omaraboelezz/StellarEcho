@@ -155,6 +155,28 @@ const PlanetNavigator = memo(function PlanetNavigator({
   const [isOpen, setIsOpen] = useState(false);
   const [filter, setFilter] = useState<FilterCategory>('all');
   const containerRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const cancelClose = () => {
+    if (closeTimerRef.current !== null) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const handleHoverEnter = () => {
+    cancelClose();
+    setIsOpen(true);
+  };
+
+  const handleHoverLeave = () => {
+    cancelClose();
+    closeTimerRef.current = setTimeout(() => {
+      setIsOpen(false);
+    }, 180);
+  };
+
+  useEffect(() => () => cancelClose(), []);
 
   const selectedMeta = useMemo(
     () => ORDERED_BODY_META.find((m) => m.id === selectedBodyId) ?? null,
@@ -199,6 +221,7 @@ const PlanetNavigator = memo(function PlanetNavigator({
   }, [isOpen]);
 
   const handleCardSelect = (id: string) => {
+    cancelClose();
     setIsOpen(false);
     if (selectedBodyId === id) {
       onBackClick();
@@ -240,6 +263,8 @@ const PlanetNavigator = memo(function PlanetNavigator({
             transition={{ type: 'spring', damping: 26, stiffness: 290 }}
             className="glass-panel planet-atlas-popup interactive"
             aria-label={t.navigator.exploreSolarSystemTitle}
+            onMouseEnter={handleHoverEnter}
+            onMouseLeave={handleHoverLeave}
           >
             {/* Popup Header */}
             <div className="planet-atlas-header">
@@ -465,7 +490,12 @@ const PlanetNavigator = memo(function PlanetNavigator({
 
         <button
           type="button"
-          onClick={() => setIsOpen((prev) => !prev)}
+          onClick={() => {
+            cancelClose();
+            setIsOpen((prev) => !prev);
+          }}
+          onMouseEnter={handleHoverEnter}
+          onMouseLeave={handleHoverLeave}
           className={`planet-launcher-btn ${isOpen ? 'open' : ''} ${selectedBody ? 'has-target' : ''}`}
           aria-expanded={isOpen}
           aria-label={t.navigator.openAria}

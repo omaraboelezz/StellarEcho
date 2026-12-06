@@ -9,13 +9,12 @@ import type { Language } from '../i18n/types';
 
 const LANGUAGE_OPTIONS: Array<{
   code: Language;
-  flag: string;
   label: string;
   short: string;
 }> = [
-  { code: 'en', flag: '🇺🇸', label: 'English', short: 'EN' },
-  { code: 'ar', flag: '🇪🇬', label: 'العربية', short: 'AR' },
-];
+    { code: 'en', label: 'English', short: 'EN' },
+    { code: 'ar', label: 'العربية', short: 'AR' },
+  ];
 
 export default function LanguageSwitcher() {
   const { lang, setLang, t } = useLanguage();
@@ -98,9 +97,6 @@ export default function LanguageSwitcher() {
                   className={`lang-option ${isActive ? 'active' : ''}`}
                   onClick={() => handleSelect(opt.code)}
                 >
-                  <span className="lang-option-flag" aria-hidden="true">
-                    {opt.flag}
-                  </span>
                   <span
                     className={`lang-option-label ${opt.code === 'ar' ? 'font-ar' : ''}`}
                   >

@@ -19,6 +19,10 @@ import {
   type Chapter,
   type Landmark,
 } from '../data/landmarks';
+import {
+  buildProvisionalChapters,
+  localizeChaptersToAudioTiming,
+} from '../lib/storySync';
 import { en } from './en';
 import type { Language, Translations } from './types';
 
@@ -130,15 +134,24 @@ function localizeChaptersData(
   lang: Language,
   arMod: ArModule | null
 ): Chapter[] {
-  const localizedLm = localizeLandmarkData(landmark, lang, arMod);
-  const baseChapters = getChapters(localizedLm);
+  const baseChapters = getChapters(landmark);
   if (lang !== 'ar' || !arMod) return baseChapters;
   const arFields = arMod.arLandmarks[landmark.id];
   if (!arFields) return baseChapters;
-  return baseChapters.map((ch, idx) => ({
-    ...ch,
-    title: arFields.chapterTitles[idx] ?? ch.title,
-  }));
+
+  if (landmark.chapters && landmark.chapters.length > 0) {
+    return localizeChaptersToAudioTiming(
+      landmark.chapters,
+      arFields.story,
+      arFields.chapterTitles
+    );
+  }
+
+  return buildProvisionalChapters(
+    arFields.story,
+    landmark.fallbackDuration,
+    arFields.chapterTitles
+  );
 }
 
 interface LanguageContextValue {

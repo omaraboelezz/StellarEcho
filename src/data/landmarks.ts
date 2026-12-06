@@ -4,6 +4,8 @@
 // verified celestial body (`bodyId` matching `src/data/planets.ts`) at its historical
 // landing or operational coordinates, using the 3D models in `/public/models/`.
 
+import { buildProvisionalChapters, validateChapters } from '../lib/storySync';
+
 export type EquipmentKind =
   | 'rover'
   | 'lander'
@@ -57,8 +59,8 @@ export interface Landmark {
   story: LandmarkStory;
   /** Override the default camera choreography. */
   shots?: Shot[];
-  /** Override when each chapter caption appears (6 values, fractions of the narration). */
-  chapterAt?: number[];
+  /** Timestamp-based story chapters measured in seconds from the start of `audioUrl`. */
+  chapters?: Chapter[];
 }
 
 /** Default choreography: orbital approach -> descent -> low fly-over -> ground-level orbit -> close-up -> pull-back. */
@@ -72,23 +74,44 @@ export const DEFAULT_SHOTS: Shot[] = [
   { at: 1.0, dist: 3.5, el: 20, az: 340, lift: 0.0, fov: 45 },
 ];
 
+export interface StorySegment {
+  start: number;
+  end: number;
+  text: string;
+}
+
 export interface Chapter {
-  at: number;
+  start: number;
+  end: number;
   title: string;
-  caption: string;
+  segments: StorySegment[];
+}
+
+const provisionalChaptersCache = new WeakMap<Landmark, Chapter[]>();
+
+/** Returns true when the landmark carries audio-verified timestamped chapters. */
+export function hasVerifiedChapters(l: Landmark): boolean {
+  return Array.isArray(l.chapters) && l.chapters.length > 0;
 }
 
 export function getChapters(l: Landmark): Chapter[] {
-  const at = l.chapterAt ?? [0, 0.14, 0.32, 0.5, 0.68, 0.84];
-  const s = l.story;
-  return [
-    { at: at[0], title: 'The mission', caption: s.mission },
-    { at: at[1], title: 'Why here?', caption: s.why },
-    { at: at[2], title: 'What happened', caption: s.events },
-    { at: at[3], title: 'The end', caption: s.fate },
-    { at: at[4], title: 'What it taught us', caption: s.science },
-    { at: at[5], title: 'Did you know?', caption: s.facts[0] ?? '' },
-  ];
+  if (l.chapters && l.chapters.length > 0) {
+    if ((import.meta as ImportMeta & { env?: { DEV?: boolean } }).env?.DEV) {
+      const check = validateChapters(l.chapters);
+      if (!check.valid) {
+        console.warn(`[landmarks] Chapter validation issues for "${l.id}":`, check.issues);
+      }
+    }
+    return l.chapters;
+  }
+
+  // Backward-compatible provisional fallback for landmarks whose narration audio has not yet been recorded.
+  let cached = provisionalChaptersCache.get(l);
+  if (!cached) {
+    cached = buildProvisionalChapters(l.story, l.fallbackDuration);
+    provisionalChaptersCache.set(l, cached);
+  }
+  return cached;
 }
 
 export const landmarks: Landmark[] = [
@@ -113,11 +136,106 @@ export const landmarks: Landmark[] = [
     lat: 0.67,
     lon: 23.47,
     audioUrl: '/audio/apollo11.mp3',
-    fallbackDuration: 90,
+    fallbackDuration: 52.35,
     kind: 'lander',
     modelUrl: '/models/lunar_lander_3d_model.glb',
     modelScale: 0.048,
     color: '#d4af37',
+    // Audio-verified timestamps measured from /public/audio/apollo11.mp3 (52.35s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 8.1,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 3.7,
+            text: 'Apollo 11 carried the first humans to land on another world.',
+          },
+          {
+            start: 4.1,
+            end: 8.1,
+            text: 'The Lunar Module Eagle took Neil Armstrong and Buzz Aldrin to the surface.',
+          },
+        ],
+      },
+      {
+        start: 8.6,
+        end: 14.25,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 8.6,
+            end: 14.25,
+            text: 'The Sea of Tranquility is a smooth, flat plain, chosen so the first landing would be as safe as possible.',
+          },
+        ],
+      },
+      {
+        start: 14.65,
+        end: 24.65,
+        title: 'What happened',
+        segments: [
+          {
+            start: 14.65,
+            end: 18.0,
+            text: 'Eagle touched down on July 20, 1969.',
+          },
+          {
+            start: 18.2,
+            end: 24.65,
+            text: 'The astronauts spent about two and a half hours outside, collecting around 21 kilograms of rock and setting up experiments.',
+          },
+        ],
+      },
+      {
+        start: 24.95,
+        end: 32.15,
+        title: 'The end',
+        segments: [
+          {
+            start: 24.95,
+            end: 30.35,
+            text: 'To lift off with the samples, they left the lower half of Eagle, tools, a flag, and a plaque behind.',
+          },
+          {
+            start: 30.75,
+            end: 32.15,
+            text: 'These remain at the site today.',
+          },
+        ],
+      },
+      {
+        start: 32.55,
+        end: 40.15,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 32.55,
+            end: 40.15,
+            text: 'The rocks revealed the Moon\u2019s age and volcanic history, and a laser reflector left on the surface is still used to measure the Earth\u2013Moon distance.',
+          },
+        ],
+      },
+      {
+        start: 40.45,
+        end: 52.35,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 40.45,
+            end: 46.1,
+            text: 'Measurements with that reflector show the Moon drifting away from Earth by about 3.8 centimetres each year.',
+          },
+          {
+            start: 46.5,
+            end: 52.35,
+            text: 'Armstrong\u2019s boot prints can last for millions of years, because the Moon has no wind or rain to erase them.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'Apollo 11 carried the first humans to land on another world. The Lunar Module Eagle took Neil Armstrong and Buzz Aldrin to the surface, followed by five more successful Apollo Lunar Module landings through 1972.',
@@ -147,12 +265,97 @@ export const landmarks: Landmark[] = [
     status: 'Three rovers parked permanently on the Moon',
     lat: 26.13,
     lon: 3.63,
-    audioUrl: '/audio/narration/lrv.mp3',
-    fallbackDuration: 85,
+    audioUrl: '/audio/Lunar Roving Vehicles (LRVs).mp3',
+    fallbackDuration: 89.55,
     kind: 'rover',
     modelUrl: '/models/lunar rover 3d model.glb',
     modelScale: 0.045,
     color: '#e2e8f0',
+    // Audio-verified timestamps measured from /public/audio/Lunar Roving Vehicles (LRVs).mp3 (89.55s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 11.35,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 11.35,
+            text: 'The Lunar Roving Vehicle (LRV)—affectionately nicknamed the "Moon Buggy"—was a lightweight electric vehicle built so Apollo astronauts could travel far beyond walking distance from their lander.',
+          },
+        ],
+      },
+      {
+        start: 11.95,
+        end: 23.1,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 11.95,
+            end: 23.1,
+            text: 'First deployed at Hadley–Apennine on Apollo 15, the LRV allowed astronauts to climb mountain foothills, inspect the deep Hadley Rille canyon, and sample diverse geological units.',
+          },
+        ],
+      },
+      {
+        start: 23.65,
+        end: 41.2,
+        title: 'What happened',
+        segments: [
+          {
+            start: 23.65,
+            end: 41.2,
+            text: 'Three LRVs were driven on the Moon during Apollo 15 (27.8 km), Apollo 16 (26.6 km), and Apollo 17 (35.9 km), powered by two non-rechargeable silver-zinc batteries and riding on woven piano-wire mesh wheels.',
+          },
+        ],
+      },
+      {
+        start: 41.65,
+        end: 53.9,
+        title: 'The end',
+        segments: [
+          {
+            start: 41.65,
+            end: 51.3,
+            text: 'At the end of each mission, astronauts parked the LRV a short distance from the Lunar Module so its remotely controlled television camera could broadcast the liftoff back to Earth.',
+          },
+          {
+            start: 51.95,
+            end: 53.9,
+            text: 'All three rovers remain on the Moon.',
+          },
+        ],
+      },
+      {
+        start: 54.4,
+        end: 66.65,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 54.4,
+            end: 66.65,
+            text: 'By vastly expanding the astronauts\u2019 exploration radius, the LRVs enabled the discovery of the ancient "Genesis Rock" on Apollo 15 and volcanic orange glass soil at Shorty Crater on Apollo 17.',
+          },
+        ],
+      },
+      {
+        start: 67.05,
+        end: 89.55,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 67.05,
+            end: 78.15,
+            text: 'Each Lunar Roving Vehicle weighed only 210 kilograms on Earth (about 35 kilograms in lunar gravity) yet could carry more than twice its own weight in astronauts, gear, and moon rocks.',
+          },
+          {
+            start: 78.6,
+            end: 89.55,
+            text: 'Eugene Cernan set the official lunar land-speed record of 18 km/h (11.2 mph) driving the Apollo 17 LRV across the Taurus–Littrow valley.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'The Lunar Roving Vehicle (LRV)—affectionately nicknamed the "Moon Buggy"—was a lightweight electric vehicle built so Apollo astronauts could travel far beyond walking distance from their lander.',
@@ -182,12 +385,97 @@ export const landmarks: Landmark[] = [
     status: 'Decommissioned September 30, 1977; instruments remain on surface',
     lat: -3.65,
     lon: -17.47,
-    audioUrl: '/audio/narration/alsep.mp3',
-    fallbackDuration: 85,
+    audioUrl: '/audio/ALSEP Scientific Packages.mp3',
+    fallbackDuration: 98.77,
     kind: 'probe',
     modelUrl: '/models/satellite 3d model.glb',
     modelScale: 0.042,
     color: '#60a5fa',
+    // Audio-verified timestamps measured from /public/audio/ALSEP Scientific Packages.mp3 (98.77s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 19.95,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 19.95,
+            text: 'The Apollo Lunar Surface Experiments Package (ALSEP) was a network of autonomous scientific stations deployed by astronauts on Apollo 12, 14, 15, 16, and 17 (following the early EASEP package on Apollo 11) to monitor the Moon long after the crews returned home.',
+          },
+        ],
+      },
+      {
+        start: 20.5,
+        end: 32.3,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 20.5,
+            end: 32.3,
+            text: 'Placed across diverse regions—from Oceanus Procellarum and Fra Mauro to Hadley–Apennine and Taurus–Littrow—the stations formed a seismic and geophysical network spanning the Moon\u2019s near side.',
+          },
+        ],
+      },
+      {
+        start: 32.8,
+        end: 45.7,
+        title: 'What happened',
+        segments: [
+          {
+            start: 32.8,
+            end: 45.7,
+            text: 'Each station was powered by a SNAP-27 radioisotope thermoelectric generator (RTG) that produced 70 watts of electricity continuously through scorching lunar days and freezing two-week lunar nights.',
+          },
+        ],
+      },
+      {
+        start: 46.15,
+        end: 59.75,
+        title: 'The end',
+        segments: [
+          {
+            start: 46.15,
+            end: 56.75,
+            text: 'Every surviving ALSEP station continued transmitting telemetry to Earth until 30 September 1977, when NASA shut down the receiving network due to budget constraints.',
+          },
+          {
+            start: 57.2,
+            end: 59.75,
+            text: 'The hardware still sits at each Apollo site.',
+          },
+        ],
+      },
+      {
+        start: 60.2,
+        end: 73.8,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 60.2,
+            end: 73.8,
+            text: 'ALSEP seismometers recorded more than 13,000 seismic events—including deep moonquakes, shallow tectonic tremors, and meteorite impacts—revealing the thickness of the lunar crust and the structure of the Moon\u2019s mantle and core.',
+          },
+        ],
+      },
+      {
+        start: 74.25,
+        end: 98.77,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 74.25,
+            end: 87.55,
+            text: 'To calibrate the ALSEP seismometers, NASA deliberately crashed spent Saturn V third-stage boosters (S-IVB) and Lunar Module ascent stages into the Moon, making the Moon "ring like a bell" for hours.',
+          },
+          {
+            start: 88.05,
+            end: 98.77,
+            text: 'While the active radio transmitters were turned off in 1977, the passive laser retroreflector arrays deployed alongside the Apollo stations are still used by observatories today.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'The Apollo Lunar Surface Experiments Package (ALSEP) was a network of autonomous scientific stations deployed by astronauts on Apollo 12, 14, 15, 16, and 17 (following the early EASEP package on Apollo 11) to monitor the Moon long after the crews returned home.',
@@ -217,12 +505,102 @@ export const landmarks: Landmark[] = [
     status: 'Five intact landers resting on the lunar surface',
     lat: -2.47,
     lon: -43.34,
-    audioUrl: '/audio/narration/surveyor.mp3',
-    fallbackDuration: 85,
+    audioUrl: '/audio/Surveyor Landers (Surveyor 1\u20137).mp3',
+    fallbackDuration: 93.57,
     kind: 'lander',
     modelUrl: '/models/mars rover 3d model.glb',
     modelScale: 0.042,
     color: '#93c5fd',
+    // Audio-verified timestamps measured from /public/audio/Surveyor Landers (Surveyor 1–7).mp3 (93.57s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 13.85,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 13.85,
+            text: 'The NASA Surveyor program sent seven robotic spacecraft to the Moon between 1966 and 1968 to master radar-guided soft landings and test whether the lunar surface could safely support the weight of Apollo astronauts and their lander.',
+          },
+        ],
+      },
+      {
+        start: 14.3,
+        end: 24.95,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 14.3,
+            end: 24.95,
+            text: 'Surveyor 1 targeted Oceanus Procellarum, while later missions landed across candidate Apollo equatorial sites and rugged highland terrain near Tycho crater to sample diverse lunar environments.',
+          },
+        ],
+      },
+      {
+        start: 25.4,
+        end: 44.2,
+        title: 'What happened',
+        segments: [
+          {
+            start: 25.4,
+            end: 33.95,
+            text: 'Surveyor 1 achieved America\u2019s first soft landing on another world on 2 June 1966 and transmitted over 11,000 photographs.',
+          },
+          {
+            start: 34.35,
+            end: 44.2,
+            text: 'Surveyors 3, 5, 6, and 7 followed with robotic soil scoops, alpha-scattering chemical analysers, and even a short rocket hop across the surface by Surveyor 6.',
+          },
+        ],
+      },
+      {
+        start: 44.65,
+        end: 61.2,
+        title: 'The end',
+        segments: [
+          {
+            start: 44.65,
+            end: 50.95,
+            text: 'All five successful Surveyor landers (Surveyors 1, 3, 5, 6, and 7) remain on the Moon.',
+          },
+          {
+            start: 51.35,
+            end: 61.2,
+            text: 'In November 1969, Apollo 12 astronauts Pete Conrad and Alan Bean landed just 163 metres from Surveyor 3 and walked over to inspect it in person.',
+          },
+        ],
+      },
+      {
+        start: 61.75,
+        end: 73.2,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 61.75,
+            end: 73.2,
+            text: 'Surveyor proved that the Moon was not covered in deep, treacherous dust that would swallow a spacecraft, directly clearing the way for Apollo 11, and confirmed that lunar maria are composed of basaltic volcanic rock.',
+          },
+        ],
+      },
+      {
+        start: 73.7,
+        end: 93.57,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 73.7,
+            end: 83.15,
+            text: 'Apollo 12 astronauts detached Surveyor 3\u2019s television camera and soil scoop after 31 months on the Moon and brought them back to Earth to study how space exposure affects hardware.',
+          },
+          {
+            start: 83.6,
+            end: 93.57,
+            text: 'Surveyor 6 became the first spacecraft ever to launch off the lunar surface when controllers fired its vernier engines for 2.5 seconds to hop 2.4 metres west.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'The NASA Surveyor program sent seven robotic spacecraft to the Moon between 1966 and 1968 to master radar-guided soft landings and test whether the lunar surface could safely support the weight of Apollo astronauts and their lander.',
@@ -261,12 +639,97 @@ export const landmarks: Landmark[] = [
     status: 'Mission complete after base station battery failure (September 1997)',
     lat: 19.13,
     lon: -33.22,
-    audioUrl: '/audio/narration/sojourner.mp3',
-    fallbackDuration: 85,
+    audioUrl: '/audio/Sojourner Rover.mp3',
+    fallbackDuration: 96.91,
     kind: 'rover',
     modelUrl: '/models/space rover 3d model.glb',
     modelScale: 0.038,
     color: '#f59e0b',
+    // Audio-verified timestamps measured from /public/audio/Sojourner Rover.mp3 (96.91s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 13.45,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 13.45,
+            text: 'Sojourner was a 10.6-kilogram six-wheeled solar-powered microrover carried aboard NASA\u2019s Mars Pathfinder lander to prove that low-cost airbag landings and mobile robotic rovers could work on Mars.',
+          },
+        ],
+      },
+      {
+        start: 13.9,
+        end: 25.35,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 13.9,
+            end: 25.35,
+            text: 'It touched down in Ares Vallis, an ancient catastrophic outflow channel where medieval-scale floods once washed a "grab bag" of diverse Martian rocks down into a single flat plain.',
+          },
+        ],
+      },
+      {
+        start: 25.85,
+        end: 44.1,
+        title: 'What happened',
+        segments: [
+          {
+            start: 25.85,
+            end: 44.1,
+            text: 'Landing on 4 July 1997, Sojourner rolled down the petals of the Carl Sagan Memorial Station and spent 83 Martian days (almost 12 times its planned 7-day mission) driving ~100 metres and examining rocks nicknamed Barnacle Bill, Yogi, and Scooby-Doo.',
+          },
+        ],
+      },
+      {
+        start: 44.5,
+        end: 58.35,
+        title: 'The end',
+        segments: [
+          {
+            start: 44.5,
+            end: 48.4,
+            text: 'Sojourner communicated with Earth through the Pathfinder lander base station.',
+          },
+          {
+            start: 48.85,
+            end: 58.35,
+            text: 'On 27 September 1997, the lander\u2019s rechargeable battery failed after repeated freezing Martian nights, leaving Sojourner without its radio relay.',
+          },
+        ],
+      },
+      {
+        start: 58.8,
+        end: 70.15,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 58.8,
+            end: 70.15,
+            text: 'Sojourner\u2019s Alpha Proton X-Ray Spectrometer revealed silica-rich volcanic rocks resembling terrestrial andesites and rounded conglomerate pebbles shaped by ancient rushing liquid water.',
+          },
+        ],
+      },
+      {
+        start: 70.65,
+        end: 96.91,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 70.65,
+            end: 83.5,
+            text: 'Named after American civil-rights pioneer Sojourner Truth (meaning "traveler"), the little rover introduced the six-wheel "rocker-bogie" suspension later used on Spirit, Opportunity, Curiosity, and Perseverance.',
+          },
+          {
+            start: 84.0,
+            end: 96.91,
+            text: 'Mars Pathfinder and Sojourner returned 16,500 lander images, 550 rover images, and 8.5 million measurements of atmospheric pressure, temperature, and wind.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'Sojourner was a 10.6-kilogram six-wheeled solar-powered microrover carried aboard NASA\u2019s Mars Pathfinder lander to prove that low-cost airbag landings and mobile robotic rovers could work on Mars.',
@@ -296,12 +759,97 @@ export const landmarks: Landmark[] = [
     status: 'Stuck in sand at Troy, then silent (2010)',
     lat: -14.57,
     lon: 175.47,
-    audioUrl: '/audio/narration/spirit.mp3',
-    fallbackDuration: 90,
+    audioUrl: '/audio/Spirit Rover (MER-A).mp3',
+    fallbackDuration: 61.47,
     kind: 'rover',
     modelUrl: '/models/mars_spirit_rover.glb',
     modelScale: 0.042,
     color: '#ffb347',
+    // Audio-verified timestamps measured from /public/audio/Spirit Rover (MER-A).mp3 (61.47s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 8.4,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 8.4,
+            text: 'Spirit was one of two NASA Mars Exploration Rovers, a robot geologist built to look for signs that Mars once had liquid water.',
+          },
+        ],
+      },
+      {
+        start: 8.85,
+        end: 16.55,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 8.85,
+            end: 16.55,
+            text: 'It landed in Gusev crater on 4 January 2004, a basin scientists suspected was once an ancient lake bed.',
+          },
+        ],
+      },
+      {
+        start: 16.9,
+        end: 25.1,
+        title: 'What happened',
+        segments: [
+          {
+            start: 16.9,
+            end: 25.1,
+            text: 'Designed for 90 days, Spirit worked for more than six years and drove about 7.7 kilometres, climbing the Columbia Hills.',
+          },
+        ],
+      },
+      {
+        start: 25.6,
+        end: 38.45,
+        title: 'The end',
+        segments: [
+          {
+            start: 25.6,
+            end: 32.25,
+            text: 'In 2009 it broke through crusty soil into soft sand at a place called Troy and could not escape.',
+          },
+          {
+            start: 32.7,
+            end: 38.45,
+            text: 'Its last message came in March 2010, and NASA ended recovery efforts in May 2011.',
+          },
+        ],
+      },
+      {
+        start: 38.9,
+        end: 46.7,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 38.9,
+            end: 46.7,
+            text: 'Spirit found silica-rich deposits that point to ancient hot springs or steam vents, an environment that could have supported microbial life.',
+          },
+        ],
+      },
+      {
+        start: 47.2,
+        end: 61.47,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 47.2,
+            end: 56.1,
+            text: 'Spirit kept working as a stationary science station after it got stuck, and its wheel-dragging trenches exposed bright soil that revealed those silica deposits.',
+          },
+          {
+            start: 56.5,
+            end: 61.47,
+            text: 'Its twin, Opportunity, landed on the opposite side of Mars three weeks later.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'Spirit was one of two NASA Mars Exploration Rovers, a robot geologist built to look for signs that Mars once had liquid water.',
@@ -331,12 +879,97 @@ export const landmarks: Landmark[] = [
     status: 'Lost in a global dust storm (June 2018)',
     lat: -1.95,
     lon: -5.53,
-    audioUrl: '/audio/narration/opportunity.mp3',
-    fallbackDuration: 90,
+    audioUrl: '/audio/Opportunity Rover (MER-B).mp3',
+    fallbackDuration: 62.43,
     kind: 'rover',
     modelUrl: '/models/mars_spirit_rover.glb',
     modelScale: 0.042,
     color: '#ffb347',
+    // Audio-verified timestamps measured from /public/audio/Opportunity Rover (MER-B).mp3 (62.43s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 7.25,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 7.25,
+            text: 'Opportunity was Spirit\u2019s twin, a solar-powered rover sent to read the story of water in the rocks of Mars.',
+          },
+        ],
+      },
+      {
+        start: 7.65,
+        end: 16.65,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 7.65,
+            end: 16.65,
+            text: 'It landed on 25 January 2004 on Meridiani Planum, where orbiters had detected hematite, a mineral that often forms in water.',
+          },
+        ],
+      },
+      {
+        start: 17.1,
+        end: 26.65,
+        title: 'What happened',
+        segments: [
+          {
+            start: 17.1,
+            end: 26.65,
+            text: 'Planned for 90 days, it ran for nearly 14 years and drove about 45 kilometres, more than a marathon, finishing at Perseverance Valley.',
+          },
+        ],
+      },
+      {
+        start: 27.1,
+        end: 39.35,
+        title: 'The end',
+        segments: [
+          {
+            start: 27.1,
+            end: 31.85,
+            text: 'In June 2018 a planet-wide dust storm blocked the sunlight that powered it.',
+          },
+          {
+            start: 32.3,
+            end: 39.35,
+            text: 'Its last signal arrived on 10 June 2018, and NASA declared the mission complete in February 2019.',
+          },
+        ],
+      },
+      {
+        start: 39.8,
+        end: 50.25,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 39.8,
+            end: 50.25,
+            text: 'Opportunity proved that liquid water once soaked this region, and found tiny hematite spheres nicknamed blueberries and sulfate-rich rocks formed in salty, acidic water.',
+          },
+        ],
+      },
+      {
+        start: 50.7,
+        end: 62.43,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 50.7,
+            end: 57.5,
+            text: 'Its final transmission was later poetically paraphrased as a message that its battery was low and it was getting dark.',
+          },
+          {
+            start: 57.95,
+            end: 62.43,
+            text: 'Opportunity lasted roughly fifty times longer than its planned mission.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'Opportunity was Spirit\u2019s twin, a solar-powered rover sent to read the story of water in the rocks of Mars.',
@@ -366,12 +999,102 @@ export const landmarks: Landmark[] = [
     status: 'Inactive on surface (Viking 2 until 1980; Viking 1 until November 1982)',
     lat: 22.27,
     lon: -47.95,
-    audioUrl: '/audio/narration/viking.mp3',
-    fallbackDuration: 85,
+    audioUrl: '/audio/Viking 1 & 2 Landers.mp3',
+    fallbackDuration: 102.69,
     kind: 'lander',
     modelUrl: '/models/viking_1_lander.glb',
     modelScale: 0.04,
     color: '#f97316',
+    // Audio-verified timestamps measured from /public/audio/Viking 1 & 2 Landers.mp3 (102.69s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 15.8,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 15.8,
+            text: 'Viking 1 and Viking 2 were twin NASA missions—each pairing an orbiter with a nuclear-powered three-legged surface lander—built to capture high-resolution images of Mars, monitor its weather, and test the soil for signs of microbial metabolism.',
+          },
+        ],
+      },
+      {
+        start: 16.3,
+        end: 28.7,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 16.3,
+            end: 28.7,
+            text: 'Viking 1 touched down on the rolling volcanic plains of Chryse Planitia ("Plains of Gold"), while Viking 2 landed farther north in Utopia Planitia where trace water-ice frost coated the ground in winter.',
+          },
+        ],
+      },
+      {
+        start: 29.2,
+        end: 47.75,
+        title: 'What happened',
+        segments: [
+          {
+            start: 29.2,
+            end: 39.25,
+            text: 'On 20 July 1976—exactly seven years after Apollo 11 landed on the Moon—Viking 1 achieved the first fully successful Mars landing.',
+          },
+          {
+            start: 39.6,
+            end: 47.75,
+            text: 'Both landers used robotic scoop arms to feed Martian soil into three miniature biology laboratories and a gas chromatograph mass spectrometer.',
+          },
+        ],
+      },
+      {
+        start: 48.2,
+        end: 64.1,
+        title: 'The end',
+        segments: [
+          {
+            start: 48.2,
+            end: 53.2,
+            text: 'Viking 2 operated on the surface until April 1980 when its batteries failed.',
+          },
+          {
+            start: 53.55,
+            end: 64.1,
+            text: 'Viking 1 kept transmitting weather and engineering telemetry for more than six years until an faulty command accidentally overwrote its antenna-pointing software in November 1982.',
+          },
+        ],
+      },
+      {
+        start: 64.55,
+        end: 79.45,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 64.55,
+            end: 79.45,
+            text: 'The Viking landers measured the exact chemical composition of the Martian atmosphere and iron-rich clay soil—later allowing scientists on Earth to prove that SNC meteorites actually came from Mars—and recorded decades-spanning baseline climate cycles.',
+          },
+        ],
+      },
+      {
+        start: 79.9,
+        end: 102.69,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 79.9,
+            end: 92.4,
+            text: 'Viking 1 held the record for the longest continuous surface operation on Mars (2,245 sols / over 6 Earth years) until the Opportunity rover surpassed it in May 2010.',
+          },
+          {
+            start: 92.8,
+            end: 102.69,
+            text: 'Viking 1 was officially renamed the Thomas Mutch Memorial Station, and its Chryse Planitia landing site has since been photographed from orbit by Mars Reconnaissance Orbiter.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'Viking 1 and Viking 2 were twin NASA missions—each pairing an orbiter with a nuclear-powered three-legged surface lander—built to capture high-resolution images of Mars, monitor its weather, and test the soil for signs of microbial metabolism.',
@@ -401,12 +1124,107 @@ export const landmarks: Landmark[] = [
     status: 'Retired on surface after solar power depletion (Phoenix 2008; InSight Dec 2022)',
     lat: 4.5,
     lon: 135.62,
-    audioUrl: '/audio/narration/phoenix_insight.mp3',
-    fallbackDuration: 85,
+    audioUrl: '/audio/Phoenix & InSight Landers.mp3',
+    fallbackDuration: 110.68,
     kind: 'lander',
     modelUrl: '/models/mars lander 3d model.glb',
     modelScale: 0.04,
     color: '#fb923c',
+    // Audio-verified timestamps measured from /public/audio/Phoenix & InSight Landers.mp3 (110.68s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 15.7,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 15.7,
+            text: 'Built on the same three-legged solar-powered lander platform, Phoenix and InSight were stationary geophysical and geochemical laboratories designed to look beneath the Martian surface—Phoenix in the icy north polar plains and InSight near the equator.',
+          },
+        ],
+      },
+      {
+        start: 16.3,
+        end: 31.85,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 16.3,
+            end: 31.85,
+            text: 'Phoenix landed at 68°N in Vastitas Borealis ("Green Valley") where shallow subsurface water ice lay within reach of a robotic scoop, while InSight landed on the flat, quiet lava plains of Elysium Planitia to listen for faint marsquakes.',
+          },
+        ],
+      },
+      {
+        start: 32.3,
+        end: 52.0,
+        title: 'What happened',
+        segments: [
+          {
+            start: 32.3,
+            end: 41.7,
+            text: 'In 2008 Phoenix excavated bright chunks of subsurface water ice that sublimated over four days, confirming underground ice first detected from orbit.',
+          },
+          {
+            start: 42.15,
+            end: 52.0,
+            text: 'A decade later, InSight used its robotic arm to place the dome-shielded SEIS seismometer directly onto the Martian ground and operated for over four years.',
+          },
+        ],
+      },
+      {
+        start: 52.6,
+        end: 69.3,
+        title: 'The end',
+        segments: [
+          {
+            start: 52.6,
+            end: 58.0,
+            text: 'Phoenix lost solar power in November 2008 as the dark Martian arctic winter set in.',
+          },
+          {
+            start: 58.45,
+            end: 69.3,
+            text: 'InSight operated for 1,440 sols until thick Martian dust coated its circular solar arrays, sending its final transmission on 15 December 2022.',
+          },
+        ],
+      },
+      {
+        start: 69.9,
+        end: 88.45,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 69.9,
+            end: 77.1,
+            text: 'Phoenix discovered shallow water ice, alkaline soil nutrients, perchlorate salts, and snow falling from Martian clouds.',
+          },
+          {
+            start: 77.5,
+            end: 88.45,
+            text: 'InSight detected more than 1,300 marsquakes and meteoroid impacts, measuring for the first time the thickness of Mars\u2019s crust and the size of its molten liquid iron-alloy core.',
+          },
+        ],
+      },
+      {
+        start: 88.9,
+        end: 110.68,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 88.9,
+            end: 99.35,
+            text: 'InSight detected seismic waves from meteoroid impacts that excavated fresh craters exposing bright blocks of underground water ice closer to the Martian equator than ever seen before.',
+          },
+          {
+            start: 99.9,
+            end: 110.68,
+            text: 'Phoenix\u2019s Wet Chemistry Lab showed that Martian arctic soil has a mildly alkaline pH of 7.7 and contains minerals like magnesium, sodium, potassium, and chloride.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'Built on the same three-legged solar-powered lander platform, Phoenix and InSight were stationary geophysical and geochemical laboratories designed to look beneath the Martian surface—Phoenix in the icy north polar plains and InSight near the equator.',
@@ -436,12 +1254,97 @@ export const landmarks: Landmark[] = [
     status: 'Resting at Valinor Hills after blade damage on Flight 72',
     lat: 18.44,
     lon: 77.45,
-    audioUrl: '/audio/narration/ingenuity.mp3',
-    fallbackDuration: 85,
+    audioUrl: '/audio/Ingenuity Mars Helicopter.mp3',
+    fallbackDuration: 87.8,
     kind: 'helicopter',
     modelUrl: '/models/mars helicopter 3d model.glb',
     modelScale: 0.04,
     color: '#fde047',
+    // Audio-verified timestamps measured from /public/audio/Ingenuity Mars Helicopter.mp3 (87.80s)
+    chapters: [
+      {
+        start: 0.0,
+        end: 12.75,
+        title: 'The mission',
+        segments: [
+          {
+            start: 0.0,
+            end: 12.75,
+            text: 'Ingenuity was a 1.8-kilogram solar-powered coaxial helicopter sent to Mars with the Perseverance rover to test whether powered flight was possible in an atmosphere only 1% as dense as Earth\u2019s.',
+          },
+        ],
+      },
+      {
+        start: 13.25,
+        end: 23.75,
+        title: 'Why here?',
+        segments: [
+          {
+            start: 13.25,
+            end: 23.75,
+            text: 'It was deployed in Jezero Crater, an ancient river delta flat enough for an airfield—named Wright Brothers Field—while surrounded by rocky terrain where aerial scouting would shine.',
+          },
+        ],
+      },
+      {
+        start: 24.3,
+        end: 39.85,
+        title: 'What happened',
+        segments: [
+          {
+            start: 24.3,
+            end: 30.2,
+            text: 'On 19 April 2021 Ingenuity made the first powered flight on another world.',
+          },
+          {
+            start: 30.6,
+            end: 39.85,
+            text: 'Designed for just 5 test flights over 30 days, it graduated into an operational aerial scout and flew 72 times over nearly three years.',
+          },
+        ],
+      },
+      {
+        start: 40.4,
+        end: 57.45,
+        title: 'The end',
+        segments: [
+          {
+            start: 40.4,
+            end: 57.45,
+            text: 'On 18 January 2024, during a steep landing in featureless sand ripples at "Valinor Hills" on Flight 72, its carbon-fibre rotor blades struck the ground and were damaged, ending its flying career while leaving its avionics and radio alive at its final resting site.',
+          },
+        ],
+      },
+      {
+        start: 58.0,
+        end: 69.05,
+        title: 'What it taught us',
+        segments: [
+          {
+            start: 58.0,
+            end: 69.05,
+            text: 'Ingenuity proved aerial exploration works on Mars, scouting craters, ancient river channels and boulder fields ahead of Perseverance and paving the way for future Mars rotorcraft.',
+          },
+        ],
+      },
+      {
+        start: 69.65,
+        end: 87.8,
+        title: 'Did you know?',
+        segments: [
+          {
+            start: 69.65,
+            end: 76.2,
+            text: 'Ingenuity carried a postage-stamp-sized piece of fabric from the wing of the Wright brothers\u2019 1903 Wright Flyer.',
+          },
+          {
+            start: 76.75,
+            end: 87.8,
+            text: 'Its twin counter-rotating blades had to spin at roughly 2,400 RPM—about five times faster than a helicopter on Earth—to generate lift in the thin Martian air.',
+          },
+        ],
+      },
+    ],
     story: {
       mission:
         'Ingenuity was a 1.8-kilogram solar-powered coaxial helicopter sent to Mars with the Perseverance rover to test whether powered flight was possible in an atmosphere only 1% as dense as Earth\u2019s.',

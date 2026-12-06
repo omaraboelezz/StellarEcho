@@ -16,7 +16,6 @@ import {
   MapPin,
   Play,
   Pause,
-  Compass,
   Orbit,
   Sparkles,
   CheckCircle2,
@@ -24,6 +23,9 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import LanguageSwitcher from '../components/LanguageSwitcher';
+import AstroContextualGuide from './AstroGuide/AstroContextualGuide';
+import AstroWelcomeOverlay from './AstroGuide/AstroWelcomeOverlay';
+import type { ActiveAstroTip } from './AstroGuide/types';
 import type { HologramDisplayMode } from '../lib/hologramShader';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -39,6 +41,9 @@ const HologramEquipmentPanel = lazy(
 
 interface UIProps {
   isExploring: boolean;
+  isAstroWelcomeOpen: boolean;
+  hasCompletedWelcome: boolean;
+  activeAstroTip: ActiveAstroTip | null;
   selectedBodyId: string | null;
   inspectedLandmarkId?: string | null;
   activeLandmarkId: string | null;
@@ -50,6 +55,9 @@ interface UIProps {
   activeCelebration: CelebrationEvent | null;
   onDismissCelebration: () => void;
   onStartExplore: () => void;
+  onOpenAstroWelcome?: () => void;
+  onDismissAstroWelcome: () => void;
+  onDismissAstroTip: () => void;
   onSelectBody?: (id: string) => void;
   onBackClick: () => void;
   onInspectLandmark?: (landmarkId: string | null) => void;
@@ -68,6 +76,9 @@ interface UIProps {
 
 export default function UI({
   isExploring,
+  isAstroWelcomeOpen,
+  hasCompletedWelcome,
+  activeAstroTip,
   selectedBodyId,
   inspectedLandmarkId = null,
   activeLandmarkId,
@@ -79,6 +90,8 @@ export default function UI({
   activeCelebration,
   onDismissCelebration,
   onStartExplore,
+  onDismissAstroWelcome,
+  onDismissAstroTip,
   onSelectBody,
   onBackClick,
   onInspectLandmark,
@@ -106,6 +119,17 @@ export default function UI({
   const activeLandmark = getLocalizedLandmark(activeLandmarkId);
   const bodyLandmarks = selectedBodyId ? getLocalizedLandmarksForBody(selectedBodyId) : [];
 
+  const resolvedAstroTip: ActiveAstroTip | null = activeAstroTip
+    ? {
+      ...activeAstroTip,
+      targetName: activeAstroTip.targetName
+        ? (getLocalizedBody(activeAstroTip.targetName)?.name ??
+          getLocalizedLandmark(activeAstroTip.targetName)?.name ??
+          activeAstroTip.targetName)
+        : undefined,
+    }
+    : null;
+
   // Expand drawer whenever a new planet is selected
   useEffect(() => {
     setPanelCollapsed(false);
@@ -132,47 +156,18 @@ export default function UI({
       <StreakCelebrationToast event={activeCelebration} onDismiss={onDismissCelebration} />
 
       <AnimatePresence>
-        {!isExploring && (
-          <motion.div
-            key="hero"
-            className="interactive hero-overlay"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0, scale: 1.03 }}
-            transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
-          >
-            {/* Top-right Streak & Language Switcher on Welcome Screen */}
-            <div className="hero-topbar-right" dir="ltr">
-              <StreakTrigger state={streakState} onClick={() => setStreakOpen(true)} />
-              <LanguageSwitcher />
-            </div>
-
-            <div className="hero-badge">
-              <img
-                src="/favicon-64x64.png"
-                alt="StellarEcho"
-                width={22}
-                height={22}
-                decoding="async"
-                className="hero-brand-logo"
-              />
-              <span>StellarEcho · {t.hero.eyebrow}</span>
-            </div>
-
-            <h1 className="hero-title">
-              {lang === 'ar' ? 'استكشف الفضاء' : 'EXPLORE SPACE'}
-            </h1>
-
-            <p className="hero-subtitle">{t.hero.subtitle}</p>
-
-            <button onClick={onStartExplore} className="primary-cta">
-              <Compass size={18} />
-              {lang === 'ar' ? 'ابدأ الاستكشاف الآن' : 'START EXPLORING'}
-            </button>
-          </motion.div>
+        {isAstroWelcomeOpen && !activeLandmark && (
+          <AstroWelcomeOverlay
+            key="astro-welcome"
+            mode={hasCompletedWelcome ? 'revisit' : 'first-visit'}
+            streakState={streakState}
+            onOpenStreak={() => setStreakOpen(true)}
+            onStartExploring={onStartExplore}
+            onDismiss={hasCompletedWelcome ? onDismissAstroWelcome : undefined}
+          />
         )}
 
-        {isExploring && !activeLandmark && (
+        {isExploring && !activeLandmark && !isAstroWelcomeOpen && (
           <motion.header
             key="topbar"
             className={`hud-topbar ${selectedBody ? 'with-panel' : ''}`}
@@ -182,27 +177,6 @@ export default function UI({
             exit={{ opacity: 0, y: -16 }}
             transition={{ duration: 0.45 }}
           >
-            <div className="glass-panel hud-brand interactive" dir={isRtl ? 'rtl' : 'ltr'}>
-              <img
-                src="/favicon-64x64.png"
-                alt="StellarEcho"
-                width={28}
-                height={28}
-                decoding="async"
-                className="hud-brand-logo"
-              />
-              <div>
-                <div className="hud-brand-title">{t.topbar.brandTitle}</div>
-                <div className="hud-brand-sub">
-                  {inspectedLandmark
-                    ? `${lang === 'ar' ? 'هولوغرام //' : 'HOLOGRAM //'} ${inspectedLandmark.name}`
-                    : selectedBody
-                      ? `${lang === 'ar' ? 'الهدف //' : 'TARGET //'} ${selectedBody.name}`
-                      : t.topbar.brandSubOverview}
-                </div>
-              </div>
-            </div>
-
             <div className="hud-topbar-right" dir="ltr">
               <StreakTrigger state={streakState} onClick={() => setStreakOpen(true)} />
               <LanguageSwitcher />
@@ -254,7 +228,7 @@ export default function UI({
           </motion.header>
         )}
 
-        {isExploring && !activeLandmark && (
+        {isExploring && !activeLandmark && !isAstroWelcomeOpen && (
           <Suspense fallback={null}>
             <PlanetNavigator
               key="dock"
@@ -267,7 +241,7 @@ export default function UI({
         )}
 
         {/* Futuristic Holographic Equipment Information Panel & 3D Stage Controls */}
-        {inspectedLandmark && !activeLandmark && (
+        {inspectedLandmark && !activeLandmark && !isAstroWelcomeOpen && (
           <Suspense fallback={null}>
             <HologramEquipmentPanel
               key="hologram-equipment-panel"
@@ -282,7 +256,7 @@ export default function UI({
           </Suspense>
         )}
 
-        {selectedBody && !inspectedLandmark && !activeLandmark && (
+        {selectedBody && !inspectedLandmark && !activeLandmark && !isAstroWelcomeOpen && (
           <motion.aside
             key="panel"
             dir={isRtl ? 'rtl' : 'ltr'}
@@ -511,13 +485,23 @@ export default function UI({
         </Suspense>
       )}
 
+      {/* Astro Contextual Exploration Guide (non-intrusive tips using seenGuideIds) */}
+      {isExploring && !isAstroWelcomeOpen && (
+        <AstroContextualGuide
+          tip={resolvedAstroTip}
+          belowCinematicCard={Boolean(activeLandmark)}
+          onDismiss={onDismissAstroTip}
+        />
+      )}
+
       {/* Astro AI Intelligent Space Assistant */}
-      {isExploring && (
+      {isExploring && !isAstroWelcomeOpen && (
         <Suspense fallback={null}>
           <AstroChat
             isExploring={isExploring}
             selectedBodyId={selectedBodyId}
             activeLandmarkId={activeLandmarkId ?? inspectedLandmarkId}
+            hologramOpen={Boolean(inspectedLandmark && !activeLandmark)}
             drawerCollapsed={panelCollapsed && !inspectedLandmark}
             timelineProgress={timeline.progress}
             currentStreak={streakState.currentStreak}
